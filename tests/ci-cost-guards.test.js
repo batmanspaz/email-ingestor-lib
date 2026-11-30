@@ -3,8 +3,10 @@
 //   - push runs only on main (post-merge signal stays)
 //   - pull_request to main is kept (the required checks come from here)
 //   - a newer commit on the same PR cancels the superseded PR run; non-PR runs each get their own group
-import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 
@@ -40,28 +42,78 @@ describe('.github/workflows/ci.yml cost guards (#3179)', () => {
   });
 });
 
-// tasks.db #3179 (2026-11-29): secret-scan.yml ran on `push` (every branch) AND on `pull_request`, so every PR commit
-// was scanned twice by the same gitleaks job (~40% of this workflow's runs were the pull_request duplicate). The
-// pull_request trigger is dropped; push to EVERY branch stays (the reason it was kept in the 11-19 change: a branch
-// without a PR is still scanned). The required `scan` check is satisfied by the push run on the PR head commit.
-describe('secret-scan.yml: scan once per pushed commit, on every branch (#3179)', () => {
+// tasks.db #3179 (2026-11-29): secret-scan.yml ran on `push` (every branch) AND on `pull_request`, scanning each PR
+// commit twice. The pull_request trigger is dropped; push to EVERY branch stays (Paul 11-19). Review fix (same day):
+// gitleaks-action@v2 on push scans only the pushed commits, so a secret in an earlier PR commit went green on a clean
+// head. .github/scripts/secret-scan.sh now scans origin/<default>..HEAD on a branch, BEFORE..AFTER on the default
+// branch. The range tests below run real git fixtures; the workflow's bite step runs the real gitleaks binary.
+describe('secret-scan.yml: whole-branch scan on every pushed branch (#3179)', () => {
   const lines = strip(readFileSync(join(ROOT, '.github', 'workflows', 'secret-scan.yml'), 'utf8'));
   const on = block(lines, 'on');
   const jobsBlock = block(lines, 'jobs');
 
-  it('still scans pushes to every branch (no branch filter)', () => {
+  it('still scans pushes to every branch (no branch filter), and has no pull_request duplicate', () => {
     expect(on).toMatch(/^ {2}push:\s*$/m);
     expect(on).not.toMatch(/branches/);
-  });
-
-  it('has no pull_request trigger (it only duplicated the push scan of the same commit)', () => {
     expect(on).not.toMatch(/pull_request/);
   });
 
-  it('keeps the required check job id `scan`, gitleaks with full history, and a timeout', () => {
+  it('keeps job id `scan`, full history, a timeout, the bite step and the range script; no payload-only action', () => {
     expect(jobsBlock).toMatch(/^ {2}scan:\s*$/m);
-    expect(jobsBlock).toContain('gitleaks/gitleaks-action@v2');
     expect(jobsBlock).toMatch(/fetch-depth: 0/);
     expect(jobsBlock).toMatch(/^ {4}timeout-minutes:\s*\d+/m);
+    expect(jobsBlock).toContain('bash .github/scripts/secret-scan-bite.sh');
+    expect(jobsBlock).toContain('bash .github/scripts/secret-scan.sh');
+    expect(jobsBlock).toMatch(/GITLEAKS_SHA256:\s*[0-9a-f]{64}/);
+    expect(jobsBlock).not.toContain('gitleaks/gitleaks-action');
+    for (const v of ['github.event.repository.default_branch', 'github.ref_name', 'github.event.before', 'github.sha']) {
+      expect(jobsBlock).toContain(v);
+    }
+  });
+});
+
+describe('secret-scan.sh range: the head-SHA check covers the whole branch (#3179 review fix)', () => {
+  const SCRIPT = join(ROOT, '.github', 'scripts', 'secret-scan.sh');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' }).trim();
+  const range = (cwd, env) =>
+    execFileSync('bash', [SCRIPT], { cwd, encoding: 'utf8', env: { ...process.env, PRINT_RANGE: '1', ...env } }).trim();
+  let dir, base, a, b;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'scan-range-'));
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'config', 'user.email', 't@example.invalid');
+    git(dir, 'config', 'user.name', 't');
+    writeFileSync(join(dir, 'f'), '0');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'base');
+    base = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'checkout', '-qb', 'feature');
+    for (const [n, v] of [['A', '1'], ['B', '2']]) {
+      writeFileSync(join(dir, n), v);
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-qm', n);
+    }
+    b = git(dir, 'rev-parse', 'HEAD');
+    a = git(dir, 'rev-parse', 'HEAD~1');
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('non-default branch: scans EVERY branch commit (A and B), not just the pushed head', () => {
+    const r = range(dir, { DEFAULT_BRANCH: 'main', REF_NAME: 'feature', BEFORE: a, AFTER: b, BASE_REF: 'main' });
+    const commits = git(dir, 'rev-list', r).split('\n');
+    expect(commits).toEqual(expect.arrayContaining([a, b]));
+    expect(commits).not.toContain(base);
+  });
+
+  it('non-default branch with no default ref to compare: falls back to full history (more, never less)', () => {
+    const r = range(dir, { DEFAULT_BRANCH: 'main', REF_NAME: 'feature', AFTER: b, BASE_REF: 'origin/does-not-exist' });
+    expect(git(dir, 'rev-list', r).split('\n')).toEqual(expect.arrayContaining([base, a, b]));
+  });
+
+  it('default branch: scans the pushed range BEFORE..AFTER; full history when BEFORE is all zeros', () => {
+    expect(range(dir, { DEFAULT_BRANCH: 'feature', REF_NAME: 'feature', BEFORE: a, AFTER: b })).toBe(`${a}..${b}`);
+    const r = range(dir, { DEFAULT_BRANCH: 'feature', REF_NAME: 'feature', BEFORE: '0'.repeat(40), AFTER: b });
+    expect(git(dir, 'rev-list', r).split('\n')).toEqual(expect.arrayContaining([base, a, b]));
   });
 });
