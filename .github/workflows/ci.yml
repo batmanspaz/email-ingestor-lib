@@ -1,9 +1,16 @@
 name: CI
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
     branches: [main]
+
+# tasks.db #3179 (2026-11-29, Actions cost): push runs only on main now; PR commits are tested once, by the
+# pull_request run the required checks come from. A newer commit on the same PR cancels the superseded PR
+# run; every non-PR run gets its own group (run_id), so main runs are never cancelled or dropped.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   install-check:
     runs-on: ubuntu-latest
