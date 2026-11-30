@@ -99,6 +99,17 @@ describe('secret-scan.sh range: the head-SHA check covers the whole branch (#317
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+  // 2026-11-29 re-review (SHOULD, data leak): plain `git log -p` shows no diff for a merge commit, so a secret added
+  // while resolving a merge was never scanned. The bite step proves it against the real gitleaks binary.
+  it('scans merge commits too (--diff-merges=first-parent), and the bite covers merge + clean control', () => {
+    const script = readFileSync(SCRIPT, 'utf8');
+    expect(script).toMatch(/--log-opts="--diff-merges=first-parent \$range"/);
+    const bite = readFileSync(join(ROOT, '.github', 'scripts', 'secret-scan-bite.sh'), 'utf8');
+    expect(bite).toContain('git merge');
+    expect(bite).toContain('leaks found');
+    expect(bite).toMatch(/clean control/);
+  });
+
   it('non-default branch: scans EVERY branch commit (A and B), not just the pushed head', () => {
     const r = range(dir, { DEFAULT_BRANCH: 'main', REF_NAME: 'feature', BEFORE: a, AFTER: b, BASE_REF: 'main' });
     const commits = git(dir, 'rev-list', r).split('\n');

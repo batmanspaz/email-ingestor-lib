@@ -6,6 +6,8 @@
 #     (BASE_REF..AFTER, BASE_REF defaults to origin/<default>), so the head-SHA check covers the full PR range.
 #   - push to the default branch: the pushed range BEFORE..AFTER (as before); full history up to AFTER when
 #     BEFORE is missing (new branch, force-push that dropped it).
+# --diff-merges=first-parent: plain `git log -p` shows NO diff for a merge commit, so a secret added while resolving a
+# merge (e.g. GitHub web conflict resolution) was never scanned. first-parent diffs each merge against its first parent.
 # Env: DEFAULT_BRANCH, REF_NAME, BEFORE, AFTER (default HEAD), BASE_REF, GITLEAKS (default gitleaks).
 # PRINT_RANGE=1 prints the chosen git range and exits (used by the unit test).
 set -euo pipefail
@@ -40,4 +42,4 @@ if [ "$count" = "0" ]; then
   echo "secret-scan: no commits in range (branch has nothing beyond $BASE_REF); nothing to scan"
   exit 0
 fi
-"${GITLEAKS:-gitleaks}" git --no-banner --redact --exit-code 1 --log-opts="$range" .
+"${GITLEAKS:-gitleaks}" git --no-banner --redact --exit-code 1 --log-opts="--diff-merges=first-parent $range" .
