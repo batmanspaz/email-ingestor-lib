@@ -67,6 +67,8 @@ describe('R3.3 a PERSON\'s street line (D3): street + unit masked, city/state/ZI
     ['patient address', 'Patient address: 45 Sample Ave, Salem, MA 01970', 'Patient address: [REDACTED-ADDRESS], Salem, MA 01970'],
     ['home address', 'Home address: 7 Placeholder Rd #12, Madison, WI 53703', 'Home address: [REDACTED-ADDRESS], Madison, WI 53703'],
     ['mailing address', 'Mailing address 900 Fictional Blvd Unit B, Riverton, WY 82501', 'Mailing address [REDACTED-ADDRESS], Riverton, WY 82501'],
+    // L2 finding: every escape in the benchmark was this shape: the label is on the line ABOVE the street line.
+    ['multi-line bill-to block', 'Bill to: Pat Example\n         4832 Mockup Way Apt 30\n         Salem, MA 01970', 'Bill to: Pat Example\n         [REDACTED-ADDRESS]\n         Salem, MA 01970'],
   ];
   for (const [name, input, want] of cases) it(`masks the ${name} street line`, () => one(input, want, 'address', 'address'));
   it('person names stay visible (10-15 decision unchanged)', () => {

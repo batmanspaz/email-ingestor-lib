@@ -50,6 +50,8 @@ describe('R7.3 residuals in the redacted text itself', () => {
     ['ssn (OCR-confused digits)', 'Taxpayer SSN 9B7-6S-432l'],
     ['card (Luhn)', 'VISA 4111 1111 1111 1111'],
     ['card (unseparated)', 'paid 5555555555554444'],
+    // L2 finding: OCR turned a WHOLE 4-digit group into letters; folding only tokens that already contain a digit misses it.
+    ['card (an all-letter OCR group: SSSS = 5555)', 'Card SSSS 5555 5555 4444'],
     ['bank account (labelled)', 'Account number 000237461130'],
     ['routing (labelled)', 'Routing number 035960173'],
     ['medical id (labelled)', 'Member ID XQZ549516706'],
