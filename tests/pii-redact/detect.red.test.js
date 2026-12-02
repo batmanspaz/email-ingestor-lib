@@ -167,9 +167,9 @@ describe('negative controls (must be left exactly as-is)', () => {
 });
 
 describe('counts shape', () => {
-  it('rolls up into {ssn, bank, dob, pin, id}', () => {
+  it('rolls up into {ssn, bank, card, dob, pin, id, passport, address, medical} (#2945 extended COUNT_KEYS)', () => {
     const r = maskText('SSN 123-45-6789 Routing number: 021000021 Account number: 555019283746 DOB 01/02/1980 PIN: 31415 DL# D1234567');
-    expect(r.counts).toEqual({ ssn: 1, bank: 2, dob: 1, pin: 1, id: 1 });
+    expect(r.counts).toEqual({ ssn: 1, bank: 2, card: 0, dob: 1, pin: 1, id: 1, passport: 0, address: 0, medical: 0 });
   });
   it('detectPii kinds are drawn from the declared set', () => {
     expect(kinds('SSN 123-45-6789 DOB 01/02/1980')).toEqual(['ssn', 'dob']);

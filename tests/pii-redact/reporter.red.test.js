@@ -65,7 +65,7 @@ describe('analytics events', () => {
     rep.endRun();
     const e = t.events.filter((x) => x.event === 'pii.redaction.applied');
     expect(e).toHaveLength(1);
-    expect(e[0].props).toEqual({ files: 2, ssn: 5, bank: 2, dob: 1, pin: 1, id: 1 });
+    expect(e[0].props).toEqual({ files: 2, ssn: 5, bank: 2, card: 0, dob: 1, pin: 1, id: 1, passport: 0, address: 0, medical: 0 });
   });
 
   it('pii.redaction.held is emitted per held file with a reason from the closed set', () => {
@@ -95,7 +95,7 @@ describe('analytics events', () => {
     rep.fileResult({ outcome: 'detected', report: { counts: { ssn: 4, bank: 0, dob: 0, pin: 0, id: 0 } } });
     rep.endRun();
     expect(t.events.filter((x) => x.event === 'pii.redaction.applied')).toHaveLength(0);
-    expect(t.events.find((x) => x.event === 'pii.redaction.shadow_detected').props).toEqual({ files: 1, ssn: 4, bank: 0, dob: 0, pin: 0, id: 0 });
+    expect(t.events.find((x) => x.event === 'pii.redaction.shadow_detected').props).toEqual({ files: 1, ssn: 4, bank: 0, card: 0, dob: 0, pin: 0, id: 0, passport: 0, address: 0, medical: 0 });
   });
 
   it('a run with only clean files emits no applied/held event (just the heartbeat)', () => {
