@@ -68,7 +68,7 @@ describe('r1.1 sandbox profile: (deny default), minimal allows, no route to an u
     fs.symlinkSync(real, path.join(dir, 'llama-server'));
     const argv = llamaServerArgv({ binary: path.join(dir, 'llama-server'), modelPath: '/m/x.gguf', port: 8089 });
     expect(argv[2]).toContain(`(allow process-exec (literal "${real}"))`);
-    expect(argv[3]).toBe(path.join(dir, 'llama-server'));
+    expect(argv[3]).toBe(real); // r2: the realpath is exec'd (ggml scans the invoked binary's directory)
     const gone = llamaServerArgv({ binary: '/nonexistent/llama-server', modelPath: '/m/x.gguf', port: 8089 });
     expect(gone[2]).toContain('(allow process-exec (literal "/nonexistent/llama-server"))');
     fs.rmSync(dir, { recursive: true, force: true });
