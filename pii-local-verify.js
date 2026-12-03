@@ -328,7 +328,6 @@ const SUFFIXES = ['st', 'street', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulev
 const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b|(?<![A-Za-z])(?:p\\.?[ ]?o\\.?[ ]?box|post\\s+office\\s+box)[ ]*#?[ ]*\\d{1,8}(?!\\d)`, 'i');
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
 const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
-const LEGAL_ENTITY_END = /(?<![A-Za-z])(?:llc|l\.l\.c\.?|inc\.?|corp\.?|corporation|ltd\.?|llp|pllc)[ ,]*$/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
 const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
 const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
@@ -346,14 +345,9 @@ export function hasPersonStreetLine(text) {
   for (let li = 0; li < lines.length; li++) {
     const segs = lines[li].split(/ {2,}/).map((x) => x.trim()).filter(Boolean);
     for (let si = 0; si < segs.length; si++) {
-      const sm = STREETLINE.exec(segs[si]) ?? STREETLINE.exec(foldConfusions(segs[si]));
-      if (!sm) continue;
+      if (!STREETLINE.test(segs[si]) && !STREETLINE.test(foldConfusions(segs[si]))) continue;
       const near = [...lines.slice(Math.max(0, li - 2), li), ...segs.slice(0, si)];
       if (near.some((l) => PERSON.test(l)) || PERSON.test(segs[si])) return true;
-      // the business's own name on the same segment, ending in a legal-entity token right before the street
-      // ('Acme Hardware LLC 100 Industrial Way'). Any other business word there may follow a person's name ('Jane Smith
-      // Health Center 100 Main St', 'Bob Smith Co 12 Oak Ave') and does not count; nor do the street's own words.
-      if (LEGAL_ENTITY_END.test(segs[si].slice(0, sm.index))) continue;
       const prev = si > 0 ? segs[si - 1] : li > 0 ? lines[li - 1] : '';
       if (BUSINESS.test(prev)) continue;
       // Header zone (the first three lines): business evidence anywhere above — store numbers, phones and URLs count
