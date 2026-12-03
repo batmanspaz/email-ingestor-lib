@@ -168,16 +168,49 @@ export function createLocalModelClient({ baseUrl, fetch: fetchImpl = globalThis.
 }
 
 // ── runtime ─────────────────────────────────────────────────────────────────────────────────────────
+/** Mach services llama-server 1.1.0 (Metal) needs; nothing that launches processes or talks to the network for it. */
+const SANDBOX_MACH_ALLOW = Object.freeze([
+  'com.apple.MTLCompilerService', 'com.apple.bsd.dirhelper', 'com.apple.system.opendirectoryd.membership',
+  'com.apple.system.opendirectoryd.libinfo', 'com.apple.logd', 'com.apple.system.notification_center',
+]);
+/** Looked up during Metal device setup and not needed: kept denied, without a log line (0 denials in normal operation). */
+const SANDBOX_MACH_QUIET_DENY = Object.freeze([
+  'com.apple.windowserver.active', 'com.apple.tccd.system', 'com.apple.DiskArbitration.diskarbitrationd',
+]);
 /**
- * sandbox-exec profile: everything allowed except the network (apart from binding/serving the loopback port) and
- * process-fork. Denying fork keeps every process the server could run on the pid we spawned (exec keeps the pid), so
- * the network-attempt scan below sees all of them. Smoke on pc-server 2026-12-03: llama-server 1.1.0 + Qwen3-4B started,
- * served a completion under this profile with no children and no Sandbox denials.
+ * sandbox-exec profile (#2945 L4b.4 r1): DENY BY DEFAULT with the minimal allows llama-server 1.1.0 needs: read files,
+ * map executables, write only /dev/null, /dev/dtracehelper, the Metal shader cache and OpenMP's registration file,
+ * six mach services (above), bind/serve the loopback port, and exec ONLY `execPath` (the binary's realpath).
+ * Everything else is denied, including fork, every other exec, launchd job creation, Apple Events and mach lookups of
+ * LaunchServices / coreservicesd / nsurlsessiond / configd / mDNSResponder, so the server has no route to a process
+ * outside the sandbox. Network denials stay logged ("Sandbox: <name>(<pid>) deny(1) network-outbound ...").
+ * Proven on pc-server 2026-12-03 (plan §11.18): the real server + Qwen3-4B came up healthy, served a completion, made
+ * no children and logged 0 denials; under this profile exec of open / launchctl / osascript / curl / sh is refused
+ * (EPERM), and with exec force-allowed for a probe, LaunchServices lookups and a curl connect were denied and logged.
+ * Not proven directly: that job-creation / appleevent-send would be refused if reached (exec and the mach lookups
+ * they need are refused first).
  */
-export function sandboxProfile(port) {
+export function sandboxProfile(port, execPath) {
   const p = Number(port);
-  return `(version 1)(allow default)(deny network*)(allow network-bind (local ip "localhost:${p}"))`
-    + `(allow network-inbound (local ip "localhost:${p}"))(deny process-fork)`;
+  const exe = String(execPath ?? '');
+  if (!path.isAbsolute(exe) || /["\\\u0000-\u001f]/.test(exe)) throw new Error('execPath must be an absolute path without quotes, backslashes or control characters');
+  const names = (list) => list.map((n) => ` (global-name "${n}")`).join('');
+  return '(version 1)(deny default)'
+    + `(deny network*)(allow network-bind (local ip "localhost:${p}"))(allow network-inbound (local ip "localhost:${p}"))`
+    + `(allow process-exec (literal "${exe}"))(deny process-fork)(deny job-creation)(deny appleevent-send)`
+    + '(allow file-read*)(allow file-map-executable)'
+    + '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper")'
+    + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\\.apple\\.metal/") (regex #"^/private/tmp/__KMP_REGISTERED_LIB_[0-9]+$"))'
+    + '(allow file-ioctl (literal "/dev/dtracehelper"))'
+    + '(allow file-issue-extension (require-all (extension-class "com.apple.app-sandbox.read")))'
+    + '(allow sysctl-read)(allow iokit-open)(allow ipc-posix-shm*)(allow signal (target self))(allow process-info* (target self))'
+    + `(allow mach-lookup${names(SANDBOX_MACH_ALLOW)})`
+    + `(deny mach-lookup (with no-log)${names(SANDBOX_MACH_QUIET_DENY)})`;
+}
+
+/** The binary's realpath (exec rules match the resolved file); the given path when it cannot be resolved (fails closed). */
+function execRealpath(binary) {
+  try { return fs.realpathSync(String(binary)); } catch { return String(binary); }
 }
 
 /** argv for spawn(argv[0], argv.slice(1)): sandboxed, 127.0.0.1 only, a local model file, never a download flag. */
@@ -185,7 +218,7 @@ export function llamaServerArgv({ binary, modelPath, port, sandboxProfile: profi
   const p = Number(port);
   if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error('port must be an integer 1024-65535');
   if (!path.isAbsolute(String(modelPath ?? ''))) throw new Error('modelPath must be absolute');
-  return ['sandbox-exec', '-p', profile ?? sandboxProfile(p), String(binary), '--model', modelPath,
+  return ['sandbox-exec', '-p', profile ?? sandboxProfile(p, execRealpath(binary)), String(binary), '--model', modelPath,
     '--host', '127.0.0.1', '--port', String(p), '--no-webui', '--ctx-size', '8192', '--parallel', '1'];
 }
 
@@ -219,10 +252,15 @@ const DENY_LINE = /^(?:(\d+) duplicate reports? for )?Sandbox: .+\((\d+)\) deny\
 export const NET_CHECK_SETTLE_MS = 2000;
 /** The scan starts this long before the earliest spawn (log timestamps are whole seconds in --start). */
 const NET_SCAN_LEAD_MS = 1000;
+/** Default cap on unscanned window records per manager; an overflow drops the oldest and is degraded for good. */
+export const MAX_WINDOW_RECORDS = 64;
 const pad = (n) => String(n).padStart(2, '0');
-/** Local wall-clock 'YYYY-MM-DD HH:MM:SS', the form `log show --start` reads. */
+/** 'YYYY-MM-DD HH:MM:SS±HHMM' for `log show --start`: local time WITH its UTC offset (unambiguous across DST). */
 function logTime(d) {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const off = -d.getTimezoneOffset();
+  const a = Math.abs(off);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    + `${off >= 0 ? '+' : '-'}${pad(Math.floor(a / 60))}${pad(a % 60)}`;
 }
 function defaultLogShow(argv) {
   return new Promise((resolve, reject) => {
@@ -286,8 +324,9 @@ export async function checkSandboxViolations({ records, settleMs = NET_CHECK_SET
  */
 export function createLlamaServerManager({
   binary, modelPath, sha256, port = 8089, spawn = nodeSpawn, fetch: fetchImpl = globalThis.fetch,
-  startTimeoutMs = 120_000, pollMs = 500, killGraceMs = 5_000,
+  startTimeoutMs = 120_000, pollMs = 500, killGraceMs = 5_000, maxWindowRecords = MAX_WINDOW_RECORDS,
 } = {}) {
+  if (!Number.isInteger(maxWindowRecords) || maxWindowRecords < 1) throw new Error('maxWindowRecords must be a positive integer');
   if (!path.isAbsolute(String(binary ?? ''))) throw new Error('binary must be an absolute path');
   if (!path.isAbsolute(String(modelPath ?? ''))) throw new Error('modelPath must be an absolute path');
   if (!/^[0-9a-f]{64}$/i.test(String(sha256 ?? ''))) throw new Error('sha256 must be a 64-char hex digest');
@@ -301,6 +340,7 @@ export function createLlamaServerManager({
   const records = []; // one per spawned server: {pid, spawnedAt, exitedAt, unchecked}; never pruned mid-scan
   let netAttempts = null; // null until a scan ran; never decreases (an attempt is never erased by a later clean scan)
   let lastScanUnavailable = false;
+  let recordsOverflow = false; // sticky: a dropped record's window can never be proven
 
   let exiting = null; // settles when the last child we killed has exited (bounded by killGraceMs); null when none is
   const killChild = () => {
@@ -366,7 +406,10 @@ export function createLlamaServerManager({
     child = c;
     c.exited = false;
     const rec = Number.isInteger(c.pid) && c.pid > 0 ? { pid: c.pid, spawnedAt: Date.now(), exitedAt: null, unchecked: false } : null;
-    if (rec) records.push(rec);
+    if (rec) {
+      records.push(rec);
+      if (records.length > maxWindowRecords) { records.shift(); recordsOverflow = true; }
+    }
     c.on?.('error', () => { c.exited = true; }); // an async spawn error must never become an uncaught exception
     c.on?.('exit', () => {
       c.exited = true;
@@ -408,19 +451,25 @@ export function createLlamaServerManager({
     windowRecords() {
       return records.map(({ pid, spawnedAt, exitedAt }) => ({ pid, spawnedAt, exitedAt }));
     },
-    /** Scans the given records (the caller's window). The manager's own view of an exit wins over the copy's. */
+    /**
+     * Scans the given records (the caller's window). Each is replaced by the manager's own record (so its view of an
+     * exit wins); an unknown record, or one whose server has not exited, -> net_check_unavailable without reading the log.
+     */
     async checkNetAttempts({ records: given, settleMs, logShow } = {}) {
       const own = Array.isArray(given)
         ? given.map((g) => records.find((r) => r.pid === g?.pid && r.spawnedAt === g?.spawnedAt) ?? null)
         : null;
-      const scanned = own && own.every(Boolean)
-        ? own.map((r) => ({ pid: r.pid, spawnedAt: r.spawnedAt, exitedAt: r.exitedAt }))
-        : given; // records not from this manager: validated (and refused) by checkSandboxViolations
-      const r = await checkSandboxViolations({ records: scanned, settleMs, logShow });
+      let r;
+      if (!own || own.some((o) => o === null)) {
+        r = { ok: false, reason: 'net_check_unavailable', count: null }; // not this manager's window: cannot be proven
+      } else {
+        const scanned = [...new Set(own)].map((o) => ({ pid: o.pid, spawnedAt: o.spawnedAt, exitedAt: o.exitedAt }));
+        r = await checkSandboxViolations({ records: scanned, settleMs, logShow });
+      }
       if (r.ok) {
         netAttempts = (netAttempts ?? 0) + r.count;
         lastScanUnavailable = false;
-        for (const o of own ?? []) { const i = records.indexOf(o); if (i >= 0) records.splice(i, 1); }
+        for (const o of own) { const i = records.indexOf(o); if (i >= 0) records.splice(i, 1); }
       } else {
         lastScanUnavailable = true;
         for (const o of own ?? []) if (o) o.unchecked = true; // kept: that window is still unproven
@@ -431,10 +480,13 @@ export function createLlamaServerManager({
       const ids = ['model_sha_mismatch', 'model_missing', 'port_in_use', 'spawn_failed', 'start_timeout', 'server_exited'];
       const checks = ids.map((id) => ({ id, ok: failure !== id }));
       const shown = failure ? checks.filter((c) => !c.ok) : checks;
-      const unproven = lastScanUnavailable || records.some((r) => r.unchecked);
-      // any network attempt -> failed (outranks everything); an unchecked window -> degraded (never ok)
+      const unavailable = lastScanUnavailable || records.some((r) => r.unchecked);
+      // any network attempt -> failed (outranks everything); any window not proven clean -> degraded (never ok)
       if (netAttempts !== null) shown.push({ id: 'net_attempts', ok: netAttempts === 0 });
-      if (unproven) shown.push({ id: 'net_check_unavailable', ok: false });
+      if (unavailable) shown.push({ id: 'net_check_unavailable', ok: false });
+      if (records.length) shown.push({ id: 'net_check_unscanned', ok: false }); // running, or exited and not scanned
+      if (recordsOverflow) shown.push({ id: 'net_check_overflow', ok: false });
+      const unproven = unavailable || records.length > 0 || recordsOverflow;
       const status = netAttempts > 0 ? 'failed' : unproven && state !== 'failed' ? 'degraded' : state;
       return {
         module: 'pii-local-model',
