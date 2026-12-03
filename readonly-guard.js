@@ -64,6 +64,70 @@ function attachLabel(err, label) {
   if (label) err.accountLabel = label;
 }
 
+/**
+ * Mailboxes that are read-only in this library WHATEVER the caller passes (tasks.db #3407, Paul 2026-11-25 / 11-27):
+ * Amy's two mailboxes. GmailClient's constructor and fromTokenFile force readOnly (layers 1-3) for every spelling of
+ * these, so a producer that forgets `readOnly: true` still gets a read-only client and the exact-gmail.readonly scope
+ * check. Hard-coded on purpose: no config, env or option can make them writable. collagesoup@gmail.com is the shared
+ * store inbox, NOT one of Amy's: it is deliberately absent.
+ */
+/** A plain printable-ASCII account name with no path separator and no '..' (fromTokenFile's precondition). */
+export function isSafeAccountName(account) {
+  return typeof account === 'string' && /^[\x21-\x7E]+$/.test(account) && !/[\\/]/.test(account) && !account.includes('..');
+}
+
+export const FORCED_READ_ONLY_ACCOUNTS = Object.freeze(['emilee.stone@collagesoup.com', 'charmingsamstudio@gmail.com']);
+
+/**
+ * Canonical form of an address: the address out of "Name <addr>", trimmed, lower-cased, +alias dropped, and for
+ * gmail.com / googlemail.com dots dropped and the domain unified. So the forced list holds for every spelling.
+ * @param {unknown} account
+ * @returns {string}
+ */
+function canonicalAccount(account) {
+  const s = String(account ?? '').trim();
+  const m = s.match(/<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
+  // A path spelling ('./addr', 'x/../addr', 'dir\\addr') names the same token file under CRED_DIR: keep its last segment.
+  // NFKC + case fold (twice: folding can produce a decomposable form), so compatibility spellings such as the long s
+  // U+017F or fullwidth letters map to the ASCII address they would open on a case-insensitive file system.
+  const e = (m ? m[1] : s).split(/[\\/]/).pop().trim().normalize('NFKC').toLowerCase().normalize('NFKC').toLowerCase();
+  const at = e.lastIndexOf('@');
+  if (at < 1) return e;
+  let local = e.slice(0, at).split('+')[0];
+  let domain = e.slice(at + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') { local = local.replace(/\./g, ''); domain = 'gmail.com'; }
+  return `${local}@${domain}`;
+}
+
+const FORCED_CANONICAL = new Set(FORCED_READ_ONLY_ACCOUNTS.map(canonicalAccount));
+
+/**
+ * True for every spelling of a FORCED_READ_ONLY_ACCOUNTS address. Fails closed on look-alike values too: a String
+ * object or a one-element array whose string form is her address counts as hers (Tier 2 r1, #110).
+ */
+export function isForcedReadOnlyAccount(account) {
+  let s;
+  if (typeof account === 'string') s = account;
+  else if (account instanceof String) s = account.valueOf();
+  else if (Array.isArray(account) && account.length === 1 && (typeof account[0] === 'string' || account[0] instanceof String)) s = String(account[0]);
+  else return false;
+  if (!s.includes('@')) return false;
+  return FORCED_CANONICAL.has(canonicalAccount(s));
+}
+
+/**
+ * Thrown by GmailClient.fromTokenFile() when the account is not a plain printable-ASCII string, or contains a path
+ * separator or '..' (it becomes part of a credentials path; a non-ASCII spelling such as U+017F can open another
+ * account's file on a case-insensitive file system). Fixed message: never the value, never an address (#3407).
+ */
+export class InvalidAccountNameError extends Error {
+  constructor() {
+    super('account must be a plain printable-ASCII address with no path separators or ".." (refusing to resolve a token file)');
+    this.name = 'InvalidAccountNameError';
+    this.code = 'INVALID_ACCOUNT_NAME';
+  }
+}
+
 /** The only API verbs a read-only account may call. */
 export const READ_VERBS = new Set(['get', 'list', 'getProfile']);
 
@@ -480,4 +544,48 @@ export function guardGmailApi(gmail, account, accountLabel) {
       },
     });
   return wrap(gmail, []);
+}
+
+/**
+ * Defence in depth for a WRITABLE client (tasks.db #3407, Tier 2 r1 of #110 / #408): the account name a caller passes
+ * (and the token file it names) is only a claim; the token's AUTHENTICATED mailbox is the truth. Before the first
+ * non-read call, users.getProfile is asked once which mailbox the token opens. If it is one of
+ * FORCED_READ_ONLY_ACCOUNTS (a copied or renamed Amy token), every write is refused with ReadOnlyAccountError.
+ * Reads (READ_VERBS) never trigger the check. Fails closed: if the profile cannot be read, the write is not made
+ * (the next write tries the profile again).
+ *
+ * @param {object} gmail — google.gmail({version:'v1'}) client
+ * @param {string} account — the claimed address (masked in errors)
+ * @param {string} [accountLabel]
+ * @returns {object} a Proxy with the same shape as `gmail`
+ */
+export function guardForcedIdentity(gmail, account, accountLabel) {
+  let verified = null;
+  const verify = () => {
+    if (!verified) {
+      verified = Promise.resolve()
+        .then(() => gmail.users.getProfile({ userId: 'me' }))
+        .then((r) => {
+          const who = r?.data?.emailAddress;
+          if (typeof who !== 'string' || !who) throw new Error('could not verify which mailbox the token opens; refusing the write');
+          if (isForcedReadOnlyAccount(who)) denyWrite(account, 'write (token authenticates as a forced read-only mailbox)', accountLabel);
+        });
+      verified.catch(() => { verified = null; });
+    }
+    return verified;
+  };
+  const wrap = (obj) =>
+    new Proxy(Object.create(null), {
+      get(_shell, prop) {
+        const value = Reflect.get(obj, prop, obj);
+        if (typeof prop === 'symbol') return value;
+        if (typeof value === 'function') {
+          if (READ_VERBS.has(prop)) return (...args) => value.apply(obj, args);
+          return (...args) => verify().then(() => value.apply(obj, args));
+        }
+        if (value && typeof value === 'object' && prop !== 'context' && prop !== '_options' && prop !== 'auth' && prop !== 'google') return wrap(value);
+        return value;
+      },
+    });
+  return wrap(gmail);
 }

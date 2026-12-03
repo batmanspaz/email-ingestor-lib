@@ -16,7 +16,8 @@ import os from 'os';
 import { randomBytes } from 'crypto';
 import {
   guardGmailApi, denyWrite, emitDenial, ReadOnlyScopeError, TokenFileInvalidError, TokenFileMissingError,
-  RefreshTokenMissingError, OAuthClientFileError, READONLY_SCOPE, safeScopeList,
+  RefreshTokenMissingError, OAuthClientFileError, READONLY_SCOPE, safeScopeList, isForcedReadOnlyAccount,
+  InvalidAccountNameError, guardForcedIdentity, isSafeAccountName,
 } from './readonly-guard.js';
 
 const CRED_DIR = path.join(os.homedir(), 'claude/shared/config/credentials');
@@ -320,7 +321,8 @@ export class GmailClient {
     this.entity = config.entity || 'Unknown';
     this.#accountLabel = config.accountLabel;
 
-    const readOnly = config.readOnly === true;
+    // #3407: Amy's mailboxes are read-only whatever the caller passes (readonly-guard.js FORCED_READ_ONLY_ACCOUNTS).
+    const readOnly = config.readOnly === true || isForcedReadOnlyAccount(config.account);
     // A readOnly client gets its OWN GoogleApis instance (own _options, own AuthPlus): the
     // shared `google` singleton is process-global, so `google.options({adapter, params:{...}})`
     // from any other module would otherwise change every request this client makes.
@@ -340,7 +342,8 @@ export class GmailClient {
         value: guardGmailApi(gmail, this.account, this.#accountLabel), writable: false, configurable: false, enumerable: true,
       });
     } else {
-      this._gmail = gmail;
+      // #3407: a writable client checks the mailbox its token really opens before its first write (readonly-guard.js).
+      this._gmail = guardForcedIdentity(gmail, this.account, this.#accountLabel);
     }
   }
 
@@ -358,7 +361,8 @@ export class GmailClient {
    *   error and set as err.accountLabel, so a fatal log says WHICH mailbox when addresses mask alike
    * @param {boolean} [opts.readOnly=false] — refuse every Gmail write for this account.
    *   NOTE: called WITHOUT `{ readOnly: true }` this builds a WRITABLE client (other callers
-   *   depend on it); a protected mailbox must always pass the option.
+   *   depend on it); a protected mailbox must always pass the option. Exception (#3407): the
+   *   FORCED_READ_ONLY_ACCOUNTS (Amy's mailboxes) are read-only whatever is passed.
    * @returns {GmailClient}
    */
   static fromTokenFile(account, entity, opts = {}) {
@@ -366,6 +370,10 @@ export class GmailClient {
     // OAuth client minted it, which decides where the client creds come from.
     // Errors never name this path: it embeds the unmasked address. Each failure has its own code
     // (TOKEN_FILE_MISSING / TOKEN_FILE_INVALID / REFRESH_TOKEN_MISSING; see readonly-guard.js).
+    // #3407 (Tier 2 r1/r2): the account becomes part of a credentials path. A non-string, a non-ASCII spelling (e.g.
+    // U+017F, which opens the same file on case-insensitive APFS) or one with a path separator or '..' could open
+    // another account's token without the read-only forcing below: refused before any file is touched.
+    if (!isSafeAccountName(account)) throw new InvalidAccountNameError();
     const tokenFile = path.join(CRED_DIR, `${account}.json`);
     const accountLabel = opts?.accountLabel;
     if (!fs.existsSync(tokenFile)) throw new TokenFileMissingError(account, accountLabel);
@@ -377,12 +385,20 @@ export class GmailClient {
 
     if (!refreshToken) throw new RefreshTokenMissingError(account, accountLabel);
 
-    if (opts?.readOnly === true) assertReadOnlyScopes(account, tokenData, accountLabel);
+    // #3407: forced for Amy's mailboxes, so their token must be exactly gmail.readonly whatever the caller passes.
+    // Forced from the argument AND from the file the token really comes from: the realpath (native: the on-disk name
+    // and case) of the token file, so a symlink or a differently-cased name pointing at her token is forced too.
+    // isForcedReadOnlyAccount compares case-insensitively (NFKC + case fold).
+    let realTokenFile = tokenFile;
+    try { realTokenFile = (fs.realpathSync.native || fs.realpathSync)(tokenFile); } catch { /* unresolvable: the path as given */ }
+    const readOnly = opts?.readOnly === true || isForcedReadOnlyAccount(account)
+      || isForcedReadOnlyAccount(path.basename(realTokenFile).replace(/\.json$/i, ''));
+    if (readOnly) assertReadOnlyScopes(account, tokenData, accountLabel);
 
     const { clientId, clientSecret } = resolveClientCredentials(tokenData, accountLabel);
 
     return new GmailClient({
-      account, refreshToken, clientId, clientSecret, entity, readOnly: opts?.readOnly === true, accountLabel,
+      account, refreshToken, clientId, clientSecret, entity, readOnly, accountLabel,
     });
   }
 

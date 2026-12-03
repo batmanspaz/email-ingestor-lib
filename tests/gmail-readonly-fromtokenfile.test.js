@@ -12,7 +12,9 @@ const { apiCalls, mockExistsSync, mockReadFileSync, appended } = vi.hoisted(() =
 vi.mock('googleapis', () => {
   function OAuth2() { this.setCredentials = () => {}; }
   const modify = () => { apiCalls.push('users.messages.modify'); return Promise.resolve({}); };
-  const gmail = vi.fn().mockReturnValue({ users: { messages: { modify } } });
+  // #3407: a writable client checks its token's mailbox (getProfile) before the first write.
+  const getProfile = () => Promise.resolve({ data: { emailAddress: 'someone@example.com' } });
+  const gmail = vi.fn().mockReturnValue({ users: { getProfile, messages: { modify } } });
   // readOnly clients are built from their OWN GoogleApis instance (A2), not the shared singleton.
   function GoogleApis() { this.auth = { OAuth2 }; this.gmail = gmail; }
   return { google: { auth: { OAuth2 }, gmail }, GoogleApis };
