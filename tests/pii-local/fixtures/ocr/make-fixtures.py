@@ -77,3 +77,19 @@ write('duplex-blank-back.pdf', bb.getvalue())
 
 # a sideways scan with NO /Rotate and NO EXIF (fed sideways, or EXIF stripped)
 Image.open(os.path.join(HERE, 'upright.jpg')).transpose(Image.Transpose.ROTATE_90).save(os.path.join(HERE, 'sideways-noexif.jpg'), quality=90)
+
+# #3552 (lib#115 r3): pixel-rotated photos with NO EXIF, every turn, and a label/value photo (small label, big value).
+up = Image.open(os.path.join(HERE, 'upright.jpg'))
+up.transpose(Image.Transpose.ROTATE_270).save(os.path.join(HERE, 'sideways270-noexif.jpg'), quality=90)
+up.transpose(Image.Transpose.ROTATE_180).save(os.path.join(HERE, 'upside-down.jpg'), quality=90)
+lv = Image.new('RGB', (1275, 1650), 'white'); d = ImageDraw.Draw(lv)
+small = ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf', 30)
+big = ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial Bold.ttf', 64)
+d.text((120, 120), 'EXAMPLE CREDIT UNION', fill='black', font=big)
+for i, (lab, val) in enumerate([('Account number', '4455667788'), ('Date of birth', '01/02/1970'), ('Routing number', '021000021')]):
+    y = 300 + i * 160
+    d.text((120, y + 30), lab, fill='black', font=small)  # same baseline as the value
+    d.text((620, y), val, fill='black', font=big)
+lv.save(os.path.join(HERE, 'label-value.jpg'), quality=90)
+for name, t in [('label-value-90.jpg', Image.Transpose.ROTATE_90), ('label-value-270.jpg', Image.Transpose.ROTATE_270), ('label-value-180.jpg', Image.Transpose.ROTATE_180)]:
+    lv.transpose(t).save(os.path.join(HERE, name), quality=90)

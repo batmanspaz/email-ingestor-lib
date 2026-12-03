@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runLocalOcr, localOcrHealth, resetLocalOcrStats } from '../../local-ocr.js';
+import { runLocalOcr, localOcrHealth, resetLocalOcrStats, CLI_VERSION } from '../../local-ocr.js';
 import { assertLocalOnlyDir } from '../../local-paths.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -53,7 +53,7 @@ describe.skipIf(!canBuild)('r1 integration: the real Vision CLI on synthetic doc
 describe('r1: the wrapper never reports an empty page as a success', () => {
   // revised in r2: one blank page (a duplex back side) is skipped; a document with NO text page is held
   it('a document whose only page has zero lines -> held', async () => {
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [] }] });
+    const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, lines: [] }] });
     const r = await runLocalOcr(Buffer.from('x'), { deps: { execFile: vi.fn(async () => ({ code: 0, stdout: out })), cliPath: '/x', osBuild: async () => 'b' } });
     expect(r).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
   });
@@ -87,7 +87,7 @@ describe('r1: health reflects whether OCR can actually run (Rule 13: missing is 
   });
   it('a success resets it and records last_success_at', async () => {
     resetLocalOcrStats();
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }] });
+    const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }] });
     await runLocalOcr(Buffer.from('x'), { deps: { execFile: vi.fn(async () => ({ code: 0, stdout: out })), cliPath: exe, osBuild: async () => '25G83' } });
     const h = localOcrHealth({ osBuild: '25G83', benchmarkOsBuild: '25G83', cliPath: exe });
     expect(h.status).toBe('ok');

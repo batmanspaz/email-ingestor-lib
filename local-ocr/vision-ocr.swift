@@ -5,7 +5,9 @@
 //   {"engine":"vision","pages":[{"page":1,"width":W,"height":H,"lines":[{"text":..,"confidence":..,"box":{x,y,w,h}}]}]}
 // Boxes are normalised (0-1), origin top-left. Exit 0 on success; non-zero on any failure, with a generic message on
 // stderr that never quotes the document. Content exit codes (not engine faults): 7 password-protected PDF, 8 text
-// running sideways that no quarter turn reads upright. Pages with no text are returned empty; the wrapper skips them. No networking code; local-ocr.js also runs it under a deny-network sandbox.
+// running sideways that no quarter turn reads upright. Pages with no text are returned empty; the
+// wrapper skips them and reports skipped_pages / content_partial (Paul 2026-12-02: no blank-image checks).
+// No networking code; local-ocr.js also runs it under a deny-network sandbox.
 //
 // Build: bash local-ocr/build.sh   (swiftc -O; output local-ocr/bin/intake-vision-ocr, gitignored)
 import Foundation
@@ -16,7 +18,9 @@ import PDFKit
 
 struct Line: Encodable { let text: String; let confidence: Double; let box: [String: Double] }
 struct Page: Encodable { let page: Int; let width: Double; let height: Double; let lines: [Line] }
-struct Output: Encodable { let engine = "vision"; let pages: [Page] }
+/// Bump with every behaviour change; local-ocr.js holds output from any other version (a stale, unrebuilt binary).
+let cliVersion = "2945.3552.2"
+struct Output: Encodable { let engine = "vision"; let version = cliVersion; let pages: [Page] }
 
 func fail(_ code: Int32, _ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -28,47 +32,51 @@ let renderScale: CGFloat = 300.0 / 72.0
 
 func num(_ l: Line, _ k: String) -> Double { l.box[k] ?? 0 }
 
-/// Run Vision once in a given orientation. Returns the raw observations (boxes normalised, origin top-left, in the
-/// upright frame of that orientation) and the page size in that frame.
-func observe(_ image: CGImage, _ orientation: CGImagePropertyOrientation) -> (lines: [Line], w: Double, h: Double) {
+struct Reading { let lines: [Line]; let w: Double; let h: Double; let upright: Double; let words: Int }
+
+/// Run Vision once in a given orientation. Returns the observations (boxes normalised, origin top-left, in the upright
+/// frame of that orientation), the page size in that frame, and the share of multi-character observations whose text
+/// reads upright there: left to right (topRight right of topLeft, mostly horizontal) with its top above its bottom.
+func observe(_ image: CGImage, _ orientation: CGImagePropertyOrientation) -> Reading {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
     let handler = VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:])
     do { try handler.perform([request]) } catch { fail(4, "recognition failed") }
+    let swap = orientation.rawValue >= 5 // 5-8 swap width and height
+    let pw = Double(swap ? image.height : image.width), ph = Double(swap ? image.width : image.height)
     var lines: [Line] = []
+    var words = 0, upright = 0
     for obs in request.results ?? [] {
         guard let top = obs.topCandidates(1).first else { continue }
         let b = obs.boundingBox // normalised, origin bottom-left
         lines.append(Line(text: top.string, confidence: Double(top.confidence),
                           box: ["x": Double(b.minX), "y": Double(1 - b.maxY), "w": Double(b.width), "h": Double(b.height)]))
+        if top.string.count >= 3 {
+            words += 1
+            let dx = Double(obs.topRight.x - obs.topLeft.x) * pw, dy = Double(obs.topRight.y - obs.topLeft.y) * ph
+            let up = Double(obs.topLeft.y - obs.bottomLeft.y) * ph
+            if dx > 0 && abs(dy) < dx && up > 0 { upright += 1 }
+        }
     }
-    let swap = orientation.rawValue >= 5 // 5-8 swap width and height
-    return (lines, Double(swap ? image.height : image.width), Double(swap ? image.width : image.height))
+    return Reading(lines: lines, w: pw, h: ph, upright: words == 0 ? 0 : Double(upright) / Double(words), words: words)
 }
 
-/// Share of multi-character observations whose box is clearly taller than wide on the page: text running sideways.
-func verticalShare(_ o: (lines: [Line], w: Double, h: Double)) -> Double {
-    let words = o.lines.filter { $0.text.count >= 4 }
-    if words.isEmpty { return 0 }
-    let v = words.filter { num($0, "h") * o.h > 1.5 * num($0, "w") * o.w }.count
-    return Double(v) / Double(words.count)
-}
-
-/// Recognise a page. A page whose text runs sideways with no /Rotate or EXIF to say so (a sheet fed sideways, a photo
-/// with its EXIF stripped) is re-read turned a quarter each way and the reading with the better text wins; when neither
-/// reads upright the page is refused (exit 8) — interleaved vertical lines are never returned as a success.
+/// Recognise a page in the orientation whose text reads upright. The given orientation (EXIF, or .up) is tried first;
+/// when most of its text does not read upright — sideways, or upside down — every other quarter turn is tried and the
+/// first that reads upright wins. When none does the page is refused (exit 8): reversed or interleaved lines would put
+/// values before their labels. A page with no words keeps the first reading (the wrapper skips empty pages).
 func recognise(_ image: CGImage, page: Int, orientation: CGImagePropertyOrientation = .up) -> Page {
-    var o = observe(image, orientation)
-    if verticalShare(o) >= 0.5 {
-        let turns: [CGImagePropertyOrientation] = orientation == .up ? [.right, .left] : []
-        let tries = turns.map { observe(image, $0) }.filter { verticalShare($0) < 0.5 }
-        guard let best = tries.max(by: { a, b in
-            a.lines.reduce(0) { $0 + $1.confidence } < b.lines.reduce(0) { $0 + $1.confidence }
-        }) else { fail(8, "text runs sideways") }
-        o = best
+    let first = observe(image, orientation)
+    var chosen = first
+    if first.words > 0 && first.upright < 0.7 {
+        let turns: [CGImagePropertyOrientation] = [.up, .right, .left, .down].filter { $0 != orientation }
+        var found: Reading? = nil
+        for t in turns { let r = observe(image, t); if r.words > 0 && r.upright >= 0.7 { found = r; break } }
+        guard let f = found else { fail(8, "text does not read upright in any orientation") }
+        chosen = f
     }
-    return Page(page: page, width: o.w, height: o.h, lines: rows(o.lines))
+    return Page(page: page, width: chosen.w, height: chosen.h, lines: rows(chosen.lines))
 }
 
 /// Reading order, and ROWS. Vision returns each column cell as its own observation ('Account number' and its value far
@@ -170,7 +178,7 @@ if data.isEmpty { fail(2, "no input") }
 var pages: [Page] = []
 if kind == "pdf" {
     guard let doc = PDFDocument(data: data) else { fail(3, "not a readable PDF") }
-    // An encrypted PDF opens "successfully" but renders blank: refuse it (owner-only passwords leave it unlocked).
+    // An encrypted PDF opens "successfully" but renders as an empty page, so refuse it (owner-only passwords leave it unlocked).
     if doc.isLocked && !doc.unlock(withPassword: "") { fail(7, "PDF is password-protected") }
     if doc.pageCount < 1 || doc.pageCount > maxPages { fail(3, "page count out of range") }
     for i in 0..<doc.pageCount {
