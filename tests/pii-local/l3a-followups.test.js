@@ -14,10 +14,14 @@ describe('L3a follow-up 1: masking stays linear on long single lines (292KB)', (
   });
 });
 
-describe('L3a follow-up 2: table pairing over-redacts a non-table row', () => {
-  it('a phone + date row under an SSN/DOB header (same cell count, not SSN/DOB shaped) stays', () => {
+describe('L3a follow-up 2 (WITHDRAWN in lib#120 r1): a non-table row under an SSN/DOB header', () => {
+  // The pinned ask was to leave this row fully in clear. Every way of doing that by a row/cell shape check dropped
+  // masking the base applied to real tables (lib#120 r1: rows 2+ of SSN/DOB and routing/account tables leaked). The
+  // rules layer fails closed instead: the date under DOB stays masked (over-redaction, accepted), and coverage vs
+  // base is pinned in l3a-coverage-vs-base.test.js.
+  it('the row is never less masked than base: the date under DOB is masked, the 10-digit phone stays', () => {
     const s = 'SSN   DOB\n987-65-4321   01/02/1980\n4155550100   2026-11-02\n';
-    expect(maskText(s).text).toBe('SSN   DOB\nXXX-XX-4321   [REDACTED-DOB]\n4155550100   2026-11-02\n');
+    expect(maskText(s).text).toBe('SSN   DOB\nXXX-XX-4321   [REDACTED-DOB]\n4155550100   [REDACTED-DOB]\n');
   });
 });
 

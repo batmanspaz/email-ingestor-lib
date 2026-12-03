@@ -311,7 +311,10 @@ export function detectPii(text, opts = {}) {
     for (const m of text.matchAll(/[ \t]+/g)) cands.push(text.slice(0, m.index));
     // A value glued by a dash to a whole 3-2-4 SSN ('021000021-987-65-4321'): the part before it is a candidate too,
     // or the routing/account number is left visible while the SSN after it is masked (#3544 idempotence).
-    for (const m of text.matchAll(/[ \t]*-[ \t]*(?=\d{3}[ \t]*-[ \t]*\d{2}[ \t]*-[ \t]*\d{4}(?![0-9]))/g)) if (m.index > 0) cands.push(text.slice(0, m.index));
+    // Not for SSN labels (prefer9): there a split would turn one masked value into "no 9-digit prefix -> null" (#3544 r1).
+    if (!spec.prefer9) {
+      for (const m of text.matchAll(/[ \t]*-[ \t]*(?=\d{3}[ \t]*-[ \t]*\d{2}[ \t]*-[ \t]*\d{4}(?![0-9]))/g)) if (m.index > 0) cands.push(text.slice(0, m.index));
+    }
     cands.sort((x, y) => y.length - x.length);
     if (spec.prefer9) {
       const nine = cands.find((c) => c.replace(/\D/g, '').length === 9 && spec.accept(c));
@@ -326,14 +329,6 @@ export function detectPii(text, opts = {}) {
     if (!v) return false;
     const r = acceptValue(spec, v);
     return r ? claim(r.kind, v.start, r.end) : false;
-  };
-  // A whole table cell is one value of the column's kind (SSN columns: exactly 9 digits, never a longer join).
-  const cellFits = (spec, cell) => {
-    const v = valueAfter(s, cell.a, 0, spec.value);
-    if (!v || v.end !== cell.a + cell.len) return false;
-    const r = acceptValue(spec, v);
-    if (!r || r.end !== v.end) return false;
-    return !spec.prefer9 || v.text.replace(/\D/g, '').length === 9;
   };
   const runLabelled = (spec) => {
     for (const lm of s.matchAll(spec.label)) tryValue(spec, lm.index + lm[0].length, window);
@@ -382,9 +377,6 @@ export function detectPii(text, opts = {}) {
             // Only the first data row may pair by column; later rows must have exactly one cell per label, or the
             // table has ended ('Order #  2468135790   Phone ...' under it is not a table row).
             if (dataRows > 0 && cells.length !== labels.length) break;
-            // ...and every cell must have its column's shape (a 9-digit SSN under SSN, a date under DOB, ...): a
-            // phone + date row under 'SSN   DOB' has the right cell count but is not a table row (#3544).
-            if (dataRows > 0 && !labels.every((l, k) => cellFits(l.spec, cells[k]))) break;
             dataRows += 1;
             const toks = [...rowText.matchAll(/\S+/g)].map((m) => ({ a: rs + m.index, col: m.index, len: m[0].length }));
             labels.forEach((l, k) => {
@@ -460,7 +452,7 @@ export function detectPii(text, opts = {}) {
   // 3e. Formatted SSN/ITIN without a label: 3-2-4 joined by dashes (a dash may wrap to the next line).
   // Not followed by '-<digit>' (the start of a longer dashed number), UNLESS what follows is itself a whole 3-2-4 SSN:
   // 'SSN-dash-SSN' must mask both, or the first one is left visible and a second pass finds it (#3544).
-  const SSN_FMT = /(?<![0-9])\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]|-(?!\d{3}-\d{2}-\d{4}(?![0-9]))\d)/g;
+  const SSN_FMT = /(?<![0-9])\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]|-(?!\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]))\d)/g;
   for (const m of s.matchAll(SSN_FMT)) {
     const d = m[0].replace(/\D/g, '');
     claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
