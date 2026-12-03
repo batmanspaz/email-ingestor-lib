@@ -100,6 +100,71 @@
           "type": "integer",
           "minimum": 1,
           "description": "First page of the window this extraction actually read. Always present, always >= 1. Exists so a partial read can be CONTINUED rather than merely retried: gs is always invoked with an explicit -dFirstPage, so re-running a page-split extraction re-reads the identical pages and recovers nothing. The caller resumes at ocrPagesStart + ocrPagesExtracted."
+        },
+        "pii": {
+          "$ref": "#/$defs/piiMarker"
+        },
+        "route": {
+          "enum": [
+            "cloud_text",
+            "local_only"
+          ],
+          "description": "#2945 enforce seam (ocrLocalFirst): where the document went. cloud_text = only its redacted text was sent; local_only = nothing was sent."
+        },
+        "docClass": {
+          "enum": [
+            "receipt",
+            "invoice",
+            "order_confirmation",
+            "statement",
+            "medical",
+            "id_document",
+            "tax_return",
+            "legal"
+          ],
+          "description": "#2945: the local model's document class (closed list; unknown is held, never a success)."
+        },
+        "counts": {
+          "$ref": "#/$defs/piiCounts"
+        },
+        "page_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "#2945 L4b.3: pages in the document as the local OCR saw them."
+        },
+        "skipped_pages": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "#2945 L4b.3 (Paul Q6): how many blank pages were skipped. A count, never the list; skipped pages never hold."
+        },
+        "content_partial": {
+          "type": "boolean",
+          "description": "#2945 L4b.3: true when blank pages were skipped. Not ocrPartial: the text that exists was read in full."
+        }
+      },
+      "if": {
+        "required": [
+          "route"
+        ]
+      },
+      "then": {
+        "required": [
+          "pii"
+        ],
+        "properties": {
+          "pii": {
+            "required": [
+              "verified"
+            ],
+            "properties": {
+              "mode": {
+                "const": "enforce"
+              },
+              "verified": {
+                "const": true
+              }
+            }
+          }
         }
       }
     },
@@ -121,13 +186,195 @@
             "split_unavailable",
             "cost_cap",
             "image_too_large",
-            "api_error"
+            "api_error",
+            "pii_held",
+            "cloud_text_failed"
           ],
-          "description": "Why nothing was extracted. Today all five collapse to a bare `null` with no code (F5) — which is the root cause of the 2026-08-16 finding that four format classes had failed silently and accumulated 766 unusable documents. An unprocessable file must be able to say WHY."
+          "description": "Why nothing was extracted. Today all five collapse to a bare `null` with no code (F5) — which is the root cause of the 2026-08-16 finding that four format classes had failed silently and accumulated 766 unusable documents. An unprocessable file must be able to say WHY. #2945 L4b.5: pii_held = the local-first pipeline held the document (see heldReason; nothing left the machine); cloud_text_failed = the redacted-text cloud call threw."
         },
         "detail": {
           "type": "string",
           "description": "Optional human-readable detail. Never include file contents or a full path — this value reaches logs and telemetry."
+        },
+        "heldReason": {
+          "enum": [
+            "blank_document",
+            "class_unknown",
+            "local_model_invalid",
+            "local_model_timeout",
+            "low_confidence",
+            "verify_residual",
+            "vision_unavailable"
+          ],
+          "description": "#2945: why the document was held. Equals ocr-local-first.js PIPELINE_HELD_REASONS. Only with failureReason pii_held."
+        },
+        "rawText": {
+          "type": "null",
+          "description": "#2945: a held or failed local-first result never carries text."
+        },
+        "structured": {
+          "type": "null"
+        },
+        "route": {
+          "enum": [
+            "cloud_text",
+            "local_only"
+          ]
+        },
+        "pii": {
+          "$ref": "#/$defs/piiMarker"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "failureReason"
+            ],
+            "properties": {
+              "failureReason": {
+                "const": "pii_held"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "heldReason",
+              "pii"
+            ],
+            "properties": {
+              "pii": {
+                "properties": {
+                  "outcome": {
+                    "const": "held"
+                  },
+                  "verified": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "heldReason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "pii"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pii": {
+                "properties": {
+                  "verified": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "piiMarker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "outcome"
+      ],
+      "description": "#2945 L4b.5: the producer -> intake pii marker (same rules as intake-contract.v1 attachments[].pii, Fable H3). verified:true means the local verifier passed this text; it is only meaningful, and only allowed, for mode enforce with outcome clean|redacted. Carries no text, value or count.",
+      "properties": {
+        "mode": {
+          "enum": [
+            "off",
+            "shadow",
+            "enforce"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "redacted",
+            "clean",
+            "detected",
+            "held"
+          ]
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "required": [
+          "verified"
+        ],
+        "properties": {
+          "verified": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "mode": {
+            "const": "enforce"
+          },
+          "outcome": {
+            "enum": [
+              "clean",
+              "redacted"
+            ]
+          }
+        }
+      }
+    },
+    "piiCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "#2945: how many values of each class were masked (counts only, never values).",
+      "properties": {
+        "ssn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bank": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "card": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dob": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pin": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passport": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "medical": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
