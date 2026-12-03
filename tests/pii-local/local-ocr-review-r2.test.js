@@ -56,7 +56,8 @@ describe('r2: content problems are not engine failures', () => {
     resetLocalOcrStats();
     // #3552: an empty page counts as blank only when the CLI measured it near-uniform (blank: true)
     const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, blank: true, lines: [] }, { page: 2, blank: true, lines: [{ text: '  ' }] }] });
-    expect(await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) })).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
+    // #2945 L4b.3 (Paul Q6): held with its own reason, blank_document
+    expect(await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) })).toEqual({ ok: false, held: true, reason: 'blank_document' });
     const h = localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe });
     expect(h.last_failure).toBe('blank_document');
     expect(h.consecutive_failures).toBe(0);

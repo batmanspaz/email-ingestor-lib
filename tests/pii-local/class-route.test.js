@@ -66,7 +66,8 @@ describe('R6.1 vocabularies match intake#392 exactly', () => {
   });
   it('held reasons are a subset of intake\'s closed digest list', async () => {
     const { PIPELINE_HELD_REASONS } = await mod();
-    const intake = ['class_unknown', 'local_model_invalid', 'local_model_timeout', 'low_confidence', 'verify_residual', 'vision_unavailable'];
+    // + blank_document (#2945 L4b.3, Paul Q6): intake's HELD_REASONS gains it at L4d (#392 G-list amendment)
+    const intake = ['blank_document', 'class_unknown', 'local_model_invalid', 'local_model_timeout', 'low_confidence', 'verify_residual', 'vision_unavailable'];
     for (const r of PIPELINE_HELD_REASONS) expect(intake).toContain(r);
   });
   it.each([

@@ -47,7 +47,8 @@ describe.runIf(DARWIN)(`r1 integration: the real Vision CLI on synthetic documen
     expect(await ocr(FX('encrypted.pdf'), 'pdf')).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
   }, 120_000);
   it('a page with no text is held, never an empty success', async () => {
-    expect(await ocr(FX('blank.pdf'), 'pdf')).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
+    // #2945 L4b.3 (Paul Q6): held with its own reason, blank_document
+    expect(await ocr(FX('blank.pdf'), 'pdf')).toEqual({ ok: false, held: true, reason: 'blank_document' });
   }, 120_000);
 });
 
@@ -56,7 +57,7 @@ describe('r1: the wrapper never reports an empty page as a success', () => {
   it('a document whose only page has zero lines -> held', async () => {
     const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, lines: [] }] });
     const r = await runLocalOcr(Buffer.from('x'), { deps: { execFile: vi.fn(async () => ({ code: 0, stdout: out })), cliPath: '/x', osBuild: async () => 'b' } });
-    expect(r).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
+    expect(r).toEqual({ ok: false, held: true, reason: 'blank_document' }); // #2945 L4b.3 (Paul Q6)
   });
 });
 
