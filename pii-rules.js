@@ -46,9 +46,12 @@ const FIXED_MASK = Object.freeze({
 });
 
 // ── 1. folding ──────────────────────────────────────────────────────────────────────────────────────
-const DASHES = new Set([0x2d, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe58, 0xfe63, 0xff0d, 0x00b7]);
-const DROP = /[­​-‏⁠﻿]/;
-const SPACEY = /[  -   　]/;
+const DASHES = new Set([0x2d, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe58, 0xfe63, 0xff0d, 0x00b7, 0x2043, 0x30fc, 0x02d7, 0x2027]);
+const APOSTROPHES = /[\u2018\u2019\u02bc\u2032\uff07]/;
+// Dropped: soft hyphen, zero-width chars, bidi controls, CGJ, Mongolian vowel separator, Arabic letter mark, and CR
+// (so CRLF behaves like LF).
+const DROP = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u034f\u180e\u061c\r]/;
+const SPACEY = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/;
 
 function digitValue(ch) {
   const cp = ch.codePointAt(0);
@@ -72,6 +75,7 @@ export function foldText(text) {
     let out;
     if (DROP.test(ch)) out = '';
     else if (DASHES.has(cp)) out = '-';
+    else if (APOSTROPHES.test(ch)) out = "'";
     else if (SPACEY.test(ch)) out = ' ';
     else if (/\p{Nd}/u.test(ch)) out = digitValue(ch);
     else {
@@ -79,7 +83,8 @@ export function foldText(text) {
       if (out.length === 1 && DASHES.has(out.codePointAt(0))) out = '-';
       else out = out.replace(/\p{Nd}/gu, digitValue);
     }
-    for (const c of out) { s += c; from.push(start); to.push(i); }
+    // One map entry per UTF-16 unit of the folded output (an astral char is 2 units): indices into s stay aligned.
+    for (let j = 0; j < out.length; j++) { s += out[j]; from.push(start); to.push(i); }
   }
   return { s, from, to };
 }
@@ -109,16 +114,18 @@ const isItin = (d) => {
 
 // A run of digits joined by single spaces, or by a dash that may wrap to the next line. Never by a bare newline:
 // that would glue the next line's numbers onto a value.
-const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,2}-[ \t]{0,2}(?:\n[ \t]*)?|[ \t]{1,2})?\d)*(?![0-9])/y;
+const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?|[ \t]{1,3})?\d)*(?![0-9])/y;
 const EIN_SHAPE = /^\d{2}-\d{7}$/;
 const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
-  `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9]-?[${MBI_A}][0-9${MBI_A}][0-9]-?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'g',
+  `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'gi', // any case, dash or space
 );
 const STREET_SUFFIX = 'St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Ln|Lane|Way|Dr|Drive|Ct|Court|Pl|Place|Pkwy|Parkway|Hwy|Highway|Ter|Terrace|Cir|Circle|Sq|Square|Trl|Trail|Loop|Row|Run|Pike';
 const UNIT = String.raw`(?:,?[ \t]+(?:Apt|Apartment|Unit|Suite|Ste|Fl|Floor|Rm|Room|Bldg)\.?[ \t]*#?[ \t]*[A-Za-z0-9-]+|[ \t]*#[ \t]*[A-Za-z0-9-]+)?`;
-export const STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z])\d{1,6}[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'-]+[ \t]+){0,4}?(?:${STREET_SUFFIX})\b\.?${UNIT}`;
-const STREET_RE = new RegExp(STREET_RE_SOURCE, 'g');
+const DIRECTIONAL = String.raw`(?:[ \t]+(?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\b\.?)?`;
+// Greedy word chain (up to 6 words) so '1600 St Charles Ave' takes the LAST suffix; house numbers may be '45-12'.
+export const STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'-]+[ \t]+){0,6}(?:${STREET_SUFFIX})\b\.?${DIRECTIONAL}${UNIT}`;
+const STREET_RE = new RegExp(STREET_RE_SOURCE, 'gi');
 
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
 
@@ -136,7 +143,7 @@ const LABELLED = [
   },
   {
     name: 'ssn',
-    label: /(?<![A-Za-z])(?:social[ \t]+security[ \t]+(?:number|no\.?|#)|ssn[ \t]*\/[ \t]*itin|ssn|itin|tin|taxpayer[ \t]+id(?:entification)?[ \t]+(?:number|no\.?))(?![a-z])/gi,
+    label: /(?<![A-Za-z])(?:social[ \t]+security(?:[ \t]+(?:numbers?|no\.?|#))?|soc\.?[ \t]*sec\.?(?:urity)?(?:[ \t]*(?:no\.?|numbers?|#))?|ss[ \t]*#|ssn[ \t]*\/[ \t]*itin|ssns?|itin|tin|taxpayer[ \t]+id(?:entification)?[ \t]+(?:number|no\.?))(?![a-z])/gi,
     value: DIGIT_TOKEN,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
@@ -144,6 +151,7 @@ const LABELLED = [
       if (d.length < 9) return null; // "SSN ending in 6789", already-masked forms
       return d.length === 9 && isItin(d) ? 'itin' : 'ssn';
     },
+    prefer9: true, // "SSN 123-45-6789 2024": take the 9-digit value, not the year after it
   },
   {
     name: 'passport',
@@ -159,8 +167,8 @@ const LABELLED = [
   },
   {
     name: 'dob',
-    label: /(?<![A-Za-z])(?:date[ \t]+of[ \t]+birth|birth[ \t]*date|dob|d\.o\.b\.|born)(?![a-z])/gi,
-    value: /(?<![0-9])(?:\d{1,2}[\/.-]\d{1,2}[\/.-](?:\d{4}|\d{2})|\d{4}-\d{1,2}-\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{1,2},?[ \t]+\d{4}|\d{1,2}[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{4})(?![0-9])/iy,
+    label: /(?<![A-Za-z])(?:date[ \t]+of[ \t]+birth|birth[ \t]*(?:date|day)|dob|d\.o\.b\.|born)(?![a-z])/gi,
+    value: /(?<![0-9])(?:\d{1,2}[ \t]?[\/.-][ \t]?\d{1,2}[ \t]?[\/.-][ \t]?(?:\d{4}|\d{2})|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{4})(?![0-9])/iy,
     accept: () => 'dob',
   },
   {
@@ -177,7 +185,7 @@ const LABELLED = [
   },
   {
     name: 'routing',
-    label: /(?<![A-Za-z])(?:routing(?:[ \t]*(?:transit)?[ \t]*(?:no\.?|number|#))?|rtn|aba(?:[ \t]*(?:no\.?|number|#))?)(?![a-z])/gi,
+    label: /(?<![A-Za-z])(?:routing(?:[ \t]*(?:transit)?[ \t]*(?:no\.?|numbers?|#))?|rtn|aba(?:[ \t]*(?:no\.?|numbers?|#))?)(?![a-z])/gi,
     value: DIGIT_TOKEN,
     accept: (v) => {
       const d = v.replace(/\D/g, '');
@@ -187,7 +195,7 @@ const LABELLED = [
   },
   {
     name: 'bank_account',
-    label: /(?<![A-Za-z])(?:account|acct\.?|a\/c|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|number|#|num\.?))?/gi,
+    label: /(?<![A-Za-z])(?:accounts?|acct\.?|a\/c|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|numbers?|#|num\.?))?/gi,
     value: DIGIT_TOKEN,
     accept: (v) => {
       const d = v.replace(/\D/g, '');
@@ -219,7 +227,8 @@ function overlaps(claimed, a, b) {
 
 // Between a label and its value only punctuation, whitespace and filler words may appear ("No.", "number", "is").
 // Anything else (a word, another label) ends the search: looking further is how values bleed between fields.
-const FILLER = /^(?:[\s:#.|$\-]|no\.?(?![a-z])|number(?![a-z])|num\.?(?![a-z])|is(?![a-z]))/i;
+// A short bracketed qualifier counts as filler: 'Social Security No. (SSN):', 'Date of Birth (MM/DD/YYYY):'.
+const FILLER = /^(?:[\s:#.|$\-]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z])|num\.?(?![a-z])|is(?![a-z])|on(?![a-z]))/i;
 
 /** The value starting within `window` folded chars after p, or null. */
 function valueAfter(s, p, window, valueRe) {
@@ -228,7 +237,7 @@ function valueAfter(s, p, window, valueRe) {
     valueRe.lastIndex = k;
     const m = valueRe.exec(s);
     if (m) return { start: k, end: k + m[0].length, text: m[0] };
-    const f = FILLER.exec(s.slice(k, k + 8));
+    const f = FILLER.exec(s.slice(k, k + 32));
     if (!f) return null;
     k += f[0].length;
   }
@@ -264,43 +273,119 @@ export function detectPii(text, opts = {}) {
   // 3a. MBI by format alone (CMS format is distinctive; letters S L O I B Z never appear).
   for (const m of s.matchAll(MBI_RE)) claim('medical_id', m.index, m.index + m[0].length);
 
-  // 3b. Medical ids by label (before cards: a 13-19 digit claim number can pass Luhn by chance).
-  const runLabelled = (spec) => {
-    for (const lm of s.matchAll(spec.label)) {
-      const v = valueAfter(s, lm.index + lm[0].length, window, spec.value);
-      if (!v) continue;
-      const kind = spec.accept(v.text);
-      if (kind) claim(kind, v.start, v.end);
+  // A value found after a label, cut back to the right length: a trailing group that starts a date ('12345678 01/02')
+  // is dropped; for SSNs a 9-digit prefix wins over a longer join ('123-45-6789 2024'); otherwise the longest
+  // whitespace-bounded prefix the spec accepts.
+  const acceptValue = (spec, v) => {
+    let text = v.text;
+    if (/^[\/.]\d/.test(s.slice(v.end, v.end + 2))) text = text.replace(/[ \t]+\d+$/, '');
+    const cands = [text];
+    for (const m of text.matchAll(/[ \t]+/g)) cands.push(text.slice(0, m.index));
+    cands.sort((x, y) => y.length - x.length);
+    if (spec.prefer9) {
+      const nine = cands.find((c) => c.replace(/\D/g, '').length === 9 && spec.accept(c));
+      if (nine) return { kind: spec.accept(nine), end: v.start + nine.length };
+      if (cands.length > 1) return null; // joined numbers with no 9-digit prefix: leave them to the format rules
     }
+    for (const c of cands) { const kind = spec.accept(c); if (kind) return { kind, end: v.start + c.length }; }
+    return null;
   };
+  const tryValue = (spec, start, win) => {
+    const v = valueAfter(s, start, win, spec.value);
+    if (!v) return false;
+    const r = acceptValue(spec, v);
+    return r ? claim(r.kind, v.start, r.end) : false;
+  };
+  const runLabelled = (spec) => {
+    for (const lm of s.matchAll(spec.label)) tryValue(spec, lm.index + lm[0].length, window);
+  };
+
+  // 3a'. Table headers: a line with labels and no digits ('Routing Number   Account Number', 'SSN   DOB') pairs each
+  // label with the value in the SAME COLUMN on the next line. Runs first, so a label never reaches across the
+  // header into its neighbour's column.
+  {
+    let lineStart = 0;
+    while (lineStart < s.length) {
+      const nl = s.indexOf('\n', lineStart);
+      const lineEnd = nl < 0 ? s.length : nl;
+      const line = s.slice(lineStart, lineEnd);
+      if (nl >= 0 && !/\d/.test(line) && line.trim().split(/\s+/).length >= 2) {
+        const nextEnd = s.indexOf('\n', nl + 1) < 0 ? s.length : s.indexOf('\n', nl + 1);
+        const toks = [...s.slice(nl + 1, nextEnd).matchAll(/\S+/g)].map((m) => ({ a: nl + 1 + m.index, col: m.index, len: m[0].length }));
+        for (const spec of LABELLED) {
+          spec.label.lastIndex = 0;
+          for (const lm of line.matchAll(spec.label)) {
+            const col = lm.index;
+            const tok = toks.find((t) => t.col <= col + lm[0].length && t.col + t.len > col)
+              ?? toks.reduce((best, t) => (!best || Math.abs(t.col - col) < Math.abs(best.col - col) ? t : best), null);
+            if (tok) tryValue(spec, tok.a, 0);
+          }
+        }
+      }
+      if (nl < 0) break;
+      lineStart = nl + 1;
+    }
+  }
+
+  // 3a''. 'Routing & Account No.: 021000021 1234567890' — one label, two values.
+  for (const lm of s.matchAll(/(?<![A-Za-z])routing[ \t]*(?:&|and|\/)[ \t]*account[ \t]*(?:no\.?|numbers?|#)?(?![a-z])/gi)) {
+    const v = valueAfter(s, lm.index + lm[0].length, window, DIGIT_TOKEN);
+    if (!v) continue;
+    const parts = [...v.text.matchAll(/\d+(?:-\d+)*/g)];
+    if (parts.length >= 2 && parts[0][0].replace(/\D/g, '').length === 9) {
+      claim(abaValid(parts[0][0].replace(/\D/g, '')) ? 'routing' : 'bank_account', v.start + parts[0].index, v.start + parts[0].index + parts[0][0].length);
+      const rest = parts.slice(1);
+      claim('bank_account', v.start + rest[0].index, v.start + rest.at(-1).index + rest.at(-1)[0].length);
+    }
+  }
+
+  // 3b. Medical ids by label (before cards: a 13-19 digit claim number can pass Luhn by chance).
   runLabelled(LABELLED[0]);
 
-  // 3c. Cards by format + Luhn (no label needed): 4-4-4-1..7 groups, Amex 4-6-5, or a plain 13-19 digit run.
-  const CARD = /(?<![0-9A-Za-z])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{5}|\d{13,19})(?![0-9A-Za-z]|[ -]\d)/g;
-  for (const m of s.matchAll(CARD)) {
-    const d = m[0].replace(/\D/g, '');
-    if (d.length >= 13 && d.length <= 19 && luhnValid(d)) claim('card', m.index, m.index + m[0].length);
+  // 3c. Cards by format + Luhn (no label needed). A run of digit groups (any of space/tab/dash, up to 3, between
+  // them; digit-only boundaries, so 'Visa4111...' counts) is cut at group boundaries; the LONGEST prefix of whole
+  // groups with 13-19 digits that passes Luhn is the card. Trailing groups (expiry, CVV, quantity) stay visible.
+  for (const m of s.matchAll(/(?<!\d)\d+(?:[ \t-]{1,3}\d+)*(?!\d)/g)) {
+    const groups = [...m[0].matchAll(/\d+/g)];
+    // Card-shaped only: one unbroken run, or a first group of exactly 4 (order/claim numbers like 112-3456789-...
+    // would otherwise be masked whenever they happen to pass Luhn, 1 time in 10).
+    const g0 = groups[0][0].length;
+    if (groups.length > 1 && g0 !== 4 && (g0 < 13 || g0 > 19)) continue;
+    let best = null;
+    let digitsSoFar = '';
+    for (const g of groups) {
+      digitsSoFar += g[0];
+      if (digitsSoFar.length > 19) break;
+      if (digitsSoFar.length >= 13 && luhnValid(digitsSoFar)) best = g.index + g[0].length;
+    }
+    if (best !== null) claim('card', m.index, m.index + best);
   }
 
   // 3d. The other label-anchored kinds, in priority order.
   for (const spec of LABELLED.slice(1)) runLabelled(spec);
 
   // 3e. Formatted SSN/ITIN without a label: 3-2-4 joined by dashes (a dash may wrap to the next line).
-  const SSN_FMT = /(?<![0-9A-Za-z-])\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]|-\d)/g;
+  const SSN_FMT = /(?<![0-9])\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]|-\d)/g;
   for (const m of s.matchAll(SSN_FMT)) {
     const d = m[0].replace(/\D/g, '');
     claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
   }
+  // ... and 3 2 4 joined by single spaces, standing alone (not inside an amount or a longer number).
+  for (const m of s.matchAll(/(?<![\d,$\/])(?<!\d\.)\d{3} \d{2} \d{4}(?![\d,\/]|\.\d)/g)) {
+    const d = m[0].replace(/\D/g, '');
+    claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
+  }
 
-  // 3f. A person's street line after an address label: rest of the label line, or the next line.
+  // 3f. A person's street line after an address label: the rest of the label line or the next two lines
+  // (label / name / street). Searched in that slice only, so many labels never scan the whole document.
   for (const lm of s.matchAll(ADDRESS_LABEL)) {
     const p = lm.index + lm[0].length;
-    const nl1 = s.indexOf('\n', p);
-    const nl2 = nl1 < 0 ? -1 : s.indexOf('\n', nl1 + 1);
-    const end = nl1 < 0 ? s.length : (nl2 < 0 ? s.length : nl2);
-    STREET_RE.lastIndex = p;
-    const m = STREET_RE.exec(s);
-    if (m && m.index < end) claim('address', m.index, Math.min(m.index + m[0].length, end));
+    let end = p;
+    for (let k = 0; k < 3 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0));
+    if (end < 0) end = s.length;
+    const re = new RegExp(STREET_RE_SOURCE, 'gi');
+    const m = re.exec(s.slice(p, end));
+    if (m) claim('address', p + m.index, p + m.index + m[0].length);
   }
 
   return out
@@ -342,10 +427,14 @@ export function maskText(text, opts) {
  * separators, '..' and control characters are neutralised; the extension is kept. Pure.
  */
 export function sanitizeFilename(name) {
-  let n = String(name ?? '');
-  // An unseparated value glued to its label ("SSN123456789") has no boundary for the label window: split it first.
-  n = n.replace(/(?<![A-Za-z])(SSN|ITIN|TIN)(?=[\d０-９])/gi, '$1 ');
-  n = maskText(n).text;
+  let n = String(name ?? '').replace(/[\p{Cf}͏᠎]/gu, '');
+  // Underscores, slashes and hyphens between fields hide values from the label window, and a label can be glued to
+  // its value ('acct000123456789'): look at a spaced-out copy. If anything is found there, the masked spaced copy
+  // is the result (its separators are spaces now, which is fine for a name).
+  const spaced = n.replace(/[_\/\\]/g, ' ').replace(/(?<![A-Za-z])(ssn|itin|tin|acct|account|dob|routing|rtn|dl|passport|member|mrn)(?=\d)/gi, '$1 ').replace(/(?<=\d)-(?=\d{4}-\d{2,3}-)/g, ' ');
+  const viaSpaced = maskText(spaced);
+  n = viaSpaced.findings.length ? viaSpaced.text : maskText(n).text;
   n = n.replace(/[\u0000-\u001f\u007f\/\\]/g, '_').replace(/\.{2,}/g, '.');
-  return n.length ? n : '_';
+  if (/^[._\s]*$/.test(n)) return '_';
+  return n.length > 200 ? n.slice(0, 200 - (n.match(/\.[A-Za-z0-9]{1,8}$/)?.[0].length ?? 0)) + (n.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] ?? '') : n;
 }
