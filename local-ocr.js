@@ -9,6 +9,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 export const VISION_OCR_SCHEMA = Object.freeze({
@@ -136,12 +137,19 @@ export const CLI_VERSION = '2945.3552.2';
 // and a separate health reader sees the same history.
 // A run whose change cannot be written (lock busy past the retry budget, write error) appends that change as one line
 // to the sidecar `<state>.fail` (O_APPEND, no lock needed). A separate reader treats a sidecar as not ok
-// (state_persist_failed) and counts its pending changes; the next writer that does get the lock folds the sidecar into
-// the state BEFORE its own change and only then removes it, so a failure that could not be written is never erased.
+// (state_persist_failed) and counts its pending changes, including claim files (`<state>.fail.<pid>.<id>.claim`) a
+// writer took to fold in; the next writer that does get the lock folds the sidecar, its own leftover claims and those of
+// dead writers into the state, then its own change, and only then removes them, so a failure that could not be written
+// is never erased. Every change is merged by its timestamp (applyChange): an older change never overrides newer state.
+// A sidecar or claim that exists but cannot be read is not ok either (sidecar_unreadable).
 // A state dir the reader cannot write to is not ok either (state_dir_unwritable): no writer could record anything there.
 const FRESH = () => ({ lastSuccessAt: null, lastAttemptAt: null, lastFailure: null, consecutiveFailures: 0, consecutiveContentFailures: 0 });
 const STATS = { ...FRESH(), persistFailed: false };
-export function resetLocalOcrStats() { Object.assign(STATS, FRESH(), { persistFailed: false }); }
+// Change timestamps are strictly increasing within a process, so this process's own changes never tie (a tie between
+// processes is merged fail closed, see applyChange).
+let lastStampMs = 0;
+const stamp = () => { lastStampMs = Math.max(Date.now(), lastStampMs + 1); return new Date(lastStampMs).toISOString(); };
+export function resetLocalOcrStats() { Object.assign(STATS, FRESH(), { persistFailed: false }); lastStampMs = 0; }
 // Content causes describe the INPUT, not the engine. Of those, only the ones an engine returning no text would also
 // produce (an all-empty document, nothing reading upright) feed the streak that eventually turns health stale; an
 // encrypted PDF is caught by PDFKit before Vision runs and says nothing about the engine.
@@ -168,20 +176,43 @@ function readState(file) {
   try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
   return shapeOk(j) ? { st: normalize(j) } : { corrupt: true };
 }
-/** One run's change as data (so it can be written to the sidecar and folded in later). */
+const later = (a, b) => (a == null ? b : b == null ? a : b > a ? b : a);
+/**
+ * One run's change as data (so it can be written to the sidecar and folded in later), merged by its timestamp: a change
+ * can arrive after newer ones are already in the state (a sidecar line, or a writer that waited for the lock), and an
+ * older change must never override newer state. Timestamps only move forward. An older success clears no counter (the
+ * newer attempts on record came after it and may be failures: fail closed). An older failure counts only when it came
+ * after the last success, and is reported as last_failure only when it is the newest attempt.
+ */
 function applyChange(st, ev) {
+  // Ties (two processes, same millisecond) fail closed: a tied success clears nothing, a tied failure counts.
   if (ev.t === 'ok') {
-    st.lastSuccessAt = st.lastAttemptAt = ev.at;
-    st.consecutiveFailures = 0;
-    st.consecutiveContentFailures = 0;
-    return;
+    st.lastSuccessAt = later(st.lastSuccessAt, ev.at);
+    if (st.lastAttemptAt == null || ev.at > st.lastAttemptAt) { st.consecutiveFailures = 0; st.consecutiveContentFailures = 0; }
+  } else {
+    if (st.lastSuccessAt == null || ev.at >= st.lastSuccessAt) {
+      if (STREAK_CAUSES.has(ev.cause)) st.consecutiveContentFailures += 1;
+      else if (!CONTENT_CAUSES.has(ev.cause)) st.consecutiveFailures += 1;
+    }
+    if (st.lastAttemptAt == null || ev.at >= st.lastAttemptAt || st.lastFailure == null) st.lastFailure = ev.cause;
   }
-  st.lastFailure = ev.cause;
-  st.lastAttemptAt = ev.at;
-  if (STREAK_CAUSES.has(ev.cause)) st.consecutiveContentFailures += 1;
-  else if (!CONTENT_CAUSES.has(ev.cause)) st.consecutiveFailures += 1;
+  st.lastAttemptAt = later(st.lastAttemptAt, ev.at);
 }
 const sidecarOf = (file) => `${file}.fail`;
+const byAt = (a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+/** Claim files `<state>.fail.<pid>[.<id>].claim`: sidecar lines a writer took to fold in. A writer that died left them. */
+function listClaims(file) {
+  const base = path.basename(sidecarOf(file));
+  const dir = path.dirname(file);
+  const out = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith(`${base}.`) || !name.endsWith('.claim')) continue;
+    const m = /^(\d+)(?:\.[A-Za-z0-9-]+)?\.claim$/.exec(name.slice(base.length + 1));
+    out.push({ path: path.join(dir, name), pid: m ? Number(m[1]) : null });
+  }
+  return out;
+}
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 /** Pending changes in a sidecar, oldest first. A line that does not parse counts as an engine failure (fail closed). */
 function parseSidecar(raw, mtimeIso) {
   const out = [];
@@ -193,13 +224,16 @@ function parseSidecar(raw, mtimeIso) {
       (e.t === 'ok' || (e.t === 'held' && typeof e.cause === 'string' && CAUSE_RE.test(e.cause)));
     out.push(valid ? { t: e.t, at: e.at, ...(e.t === 'held' ? { cause: e.cause } : {}) } : { t: 'held', cause: 'sidecar_corrupt', at: mtimeIso });
   }
-  return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return out.sort(byAt);
 }
+/** @returns {{events:object[]}|{unreadable:true}|null} null ONLY when the file does not exist */
 function readSidecar(sideFile) {
+  let fd;
+  try { fd = fs.openSync(sideFile, 'r'); } catch (e) { return e.code === 'ENOENT' ? null : { unreadable: true }; }
   try {
-    const raw = fs.readFileSync(sideFile, 'utf8');
-    return parseSidecar(raw, new Date(fs.statSync(sideFile).mtimeMs).toISOString());
-  } catch { return null; }
+    const raw = fs.readFileSync(fd, 'utf8');
+    return { events: parseSidecar(raw, new Date(fs.fstatSync(fd).mtimeMs).toISOString()) };
+  } catch { return { unreadable: true }; } finally { try { fs.closeSync(fd); } catch { /* closed */ } }
 }
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function withLock(file, fn) {
@@ -222,30 +256,28 @@ function record(file, ev) {
   if (!file) return;
   try {
     withLock(file, () => {
-      // Claim the sidecar first (atomic rename), so a failing writer appending meanwhile starts a new one, not lost.
+      // Adopt claims no live writer is folding: this process's own leftovers (it folds one at a time, under the lock)
+      // and those of dead writers. Then claim the sidecar (atomic rename to a unique name), so a failing writer
+      // appending meanwhile starts a new one, not lost. Claims stay readable by health readers until the state that
+      // includes them is in place; if this fold fails they are left as they are, for the next writer to adopt.
       const side = sidecarOf(file);
-      const claim = `${side}.${process.pid}.claim`;
-      let pending = [];
-      let claimedRaw = null;
-      try { fs.renameSync(side, claim); claimedRaw = fs.readFileSync(claim, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-      try {
-        if (claimedRaw !== null) pending = parseSidecar(claimedRaw, new Date().toISOString());
-        const st = readState(file)?.st ?? FRESH(); // missing or corrupt: start fresh, never build on a damaged file
-        for (const p of pending) applyChange(st, p);
-        applyChange(st, ev);
-        const tmp = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
-        fs.renameSync(tmp, file);
-        Object.assign(STATS, st);
-      } catch (e) {
-        // Put the claimed changes back (append, or the claim itself back in place); never drop them.
-        if (claimedRaw !== null) {
-          try { fs.appendFileSync(side, claimedRaw, { mode: 0o600 }); } catch { try { fs.renameSync(claim, side); } catch { /* kept as .claim */ } claimedRaw = null; }
-        }
-        throw e;
-      } finally {
-        if (claimedRaw !== null) { try { fs.unlinkSync(claim); } catch { /* gone */ } }
+      const claims = [];
+      for (const c of listClaims(file)) {
+        if (c.pid !== process.pid && (c.pid == null || pidAlive(c.pid))) continue;
+        try { claims.push({ path: c.path, raw: fs.readFileSync(c.path, 'utf8') }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
       }
+      const mine = `${side}.${process.pid}.${randomUUID()}.claim`;
+      try { fs.renameSync(side, mine); claims.push({ path: mine, raw: fs.readFileSync(mine, 'utf8') }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      const nowIso = new Date().toISOString();
+      const pending = claims.flatMap((c) => parseSidecar(c.raw, nowIso)).sort(byAt);
+      const st = readState(file)?.st ?? FRESH(); // missing or corrupt: start fresh, never build on a damaged file
+      for (const p of pending) applyChange(st, p);
+      applyChange(st, ev);
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+      for (const c of claims) { try { fs.unlinkSync(c.path); } catch { /* gone */ } }
+      Object.assign(STATS, st);
     });
     STATS.persistFailed = false;
   } catch {
@@ -254,7 +286,7 @@ function record(file, ev) {
   }
 }
 function heldIn(file, cause) {
-  record(file, { t: 'held', cause, at: new Date().toISOString() });
+  record(file, { t: 'held', cause, at: stamp() });
   return { ...HELD };
 }
 
@@ -287,7 +319,7 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
     let osBuild = null;
     try { osBuild = await (deps.osBuild ?? defaultOsBuild)(); } catch { osBuild = null; }
     const text = pages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\f');
-    record(stateFile, { t: 'ok', at: new Date().toISOString() });
+    record(stateFile, { t: 'ok', at: stamp() });
     return { ok: true, engine: 'vision', text, pages, osBuild, page_count: j.pages.length, skipped_pages: skipped, content_partial: skipped.length > 0 };
   } catch (e) {
     return held(e?.code === 'ETIMEDOUT' ? 'timeout' : e?.code === 'ENOENT' ? 'spawn_enoent' : e?.name === 'AbortError' ? 'aborted' : 'spawn_error');
@@ -302,7 +334,7 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
  *                 (never_succeeded); recent attempts but the last success older than maxIdleMs (success_too_old);
  *   idle        — no attempt at all (no_attempts) or none within maxIdleMs (no_recent_attempts): not a fault, not ok;
  *   degraded    — this OS build is not the benchmarked one; or the state cannot be trusted: a change another process
- *                 could not write (state_persist_failed, sidecar), a state dir no one can write to (state_dir_unwritable),
+ *                 could not write (state_persist_failed, sidecar or claim), a sidecar that cannot be read (sidecar_unreadable), a state dir no one can write to (state_dir_unwritable),
  *                 an unreadable (state_file_unreadable) or wrongly typed (state_corrupt) state file, or a timestamp that
  *                 does not parse or lies more than 5 min ahead (bad_timestamp);
  *   ok          — a recent success, nothing failing since, matching build, healthy state file.
@@ -317,16 +349,28 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
       if (!stats.lastAttemptAt) st.lastAttemptAt = stats.lastSuccessAt ?? null;
     } else { checks.push({ id: 'state_corrupt', ok: false }); st = FRESH(); }
   } else if (file) {
+    // Changes another process could not write (the sidecar, and claims a writer took to fold in): not ok, and counted
+    // (a separate reader must not report a stale ok). Read them BEFORE the state: a writer renames sidecar -> claim,
+    // then the state, then unlinks the claim, so in this order a concurrent fold can only be counted twice, never missed.
+    const pending = [];
+    let pendingFiles = 0;
+    let unreadable = false;
+    const take = (r) => { if (!r) return; if (r.unreadable) unreadable = true; else { pendingFiles += 1; pending.push(...r.events); } };
+    take(readSidecar(sidecarOf(file)));
+    try { for (const c of listClaims(file)) take(readSidecar(c.path)); } catch (e) { if (e.code !== 'ENOENT') unreadable = true; }
     const r = readState(file);
-    if (!r) { checks.push({ id: 'state_file_unreadable', ok: false }); st = { ...FRESH(), ...STATS }; }
-    else if (r.corrupt) { checks.push({ id: 'state_corrupt', ok: false }); st = FRESH(); }
+    if (!r) {
+      checks.push({ id: 'state_file_unreadable', ok: false });
+      // No state file: this process's own stats, unless pending changes exist (they already hold this process's
+      // unwritten runs; seeding from both would count the same failure twice).
+      st = pendingFiles ? FRESH() : { ...FRESH(), ...STATS };
+    } else if (r.corrupt) { checks.push({ id: 'state_corrupt', ok: false }); st = FRESH(); }
     else st = r.st;
-    // Changes another process could not write: not ok, and counted (a separate reader must not report a stale ok).
-    const pending = readSidecar(sidecarOf(file));
-    if (pending) {
+    if (unreadable) checks.push({ id: 'sidecar_unreadable', ok: false });
+    if (pendingFiles) {
       checks.push({ id: 'state_persist_failed', ok: false });
       st = { ...st };
-      for (const p of pending) applyChange(st, p);
+      for (const p of pending.sort(byAt)) applyChange(st, p);
     }
     try { fs.accessSync(path.dirname(file), fs.constants.W_OK); } catch { checks.push({ id: 'state_dir_unwritable', ok: false }); }
   } else st = { ...FRESH(), ...STATS };
