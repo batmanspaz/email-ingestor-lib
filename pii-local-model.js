@@ -13,6 +13,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
 
@@ -173,52 +174,97 @@ const SANDBOX_MACH_ALLOW = Object.freeze([
   'com.apple.MTLCompilerService', 'com.apple.bsd.dirhelper', 'com.apple.system.opendirectoryd.membership',
   'com.apple.system.opendirectoryd.libinfo', 'com.apple.logd', 'com.apple.system.notification_center',
 ]);
-/** Looked up during Metal device setup and not needed: kept denied, without a log line (0 denials in normal operation). */
+/** Looked up and not needed: kept denied, without a log line (0 denials in normal operation). */
 const SANDBOX_MACH_QUIET_DENY = Object.freeze([
-  'com.apple.windowserver.active', 'com.apple.tccd.system', 'com.apple.DiskArbitration.diskarbitrationd',
+  'com.apple.CoreServices.coreservicesd', 'com.apple.analyticsd', 'com.apple.windowserver.active', 'com.apple.tccd.system',
+  'com.apple.DiskArbitration.diskarbitrationd',
 ]);
+/** System paths llama-server reads (dyld shared cache in the Preboot cryptex, frameworks, /dev, timezone, /private/etc). */
+const SANDBOX_SYSTEM_READ = Object.freeze([
+  '/System', '/private/preboot/Cryptexes', '/System/Volumes/Preboot/Cryptexes', '/usr/lib', '/usr/share', '/Library/Apple',
+  '/private/var/db/timezone', '/private/etc', '/dev',
+]);
+const METAL_CACHE = String.raw`^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.metal[a-z]*(/|$)`;
+const sbplPath = (v, what) => {
+  const s = String(v ?? '');
+  if (!path.isAbsolute(s) || /["\\\u0000-\u001f]/.test(s)) throw new Error(`${what} must be an absolute path without quotes, backslashes or control characters`);
+  return path.resolve(s);
+};
+/** Read roots for the binary: a Homebrew keg reads <prefix>/Cellar + <prefix>/opt (its dylibs and deps); any other
+ * install only its own bin dir and a sibling lib dir. A root that is / or contains $HOME is refused. */
+function binaryReadRoots(exe, home) {
+  const at = exe.indexOf('/Cellar/');
+  const roots = at > 0 ? [`${exe.slice(0, at)}/Cellar`, `${exe.slice(0, at)}/opt`] : [path.dirname(exe)];
+  if (at <= 0 && path.dirname(path.dirname(exe)) !== '/') roots.push(path.join(path.dirname(path.dirname(exe)), 'lib'));
+  for (const r of roots) {
+    if (r === '/' || home === r || home.startsWith(`${r}/`)) throw new Error('the binary read root would cover / or $HOME');
+  }
+  return roots;
+}
+const ancestors = (p) => { const out = []; for (let d = path.dirname(p); d !== '/'; d = path.dirname(d)) out.unshift(d); return out; };
 /**
- * sandbox-exec profile (#2945 L4b.4 r1): DENY BY DEFAULT with the minimal allows llama-server 1.1.0 needs: read files,
- * map executables, write only /dev/null, /dev/dtracehelper, the Metal shader cache and OpenMP's registration file,
- * six mach services (above), bind/serve the loopback port, and exec ONLY `execPath` (the binary's realpath).
- * Everything else is denied, including fork, every other exec, launchd job creation, Apple Events and mach lookups of
- * LaunchServices / coreservicesd / nsurlsessiond / configd / mDNSResponder, so the server has no route to a process
- * outside the sandbox. Network denials stay logged ("Sandbox: <name>(<pid>) deny(1) network-outbound ...").
- * Proven on pc-server 2026-12-03 (plan §11.18): the real server + Qwen3-4B came up healthy, served a completion, made
- * no children and logged 0 denials; under this profile exec of open / launchctl / osascript / curl / sh is refused
- * (EPERM), and with exec force-allowed for a probe, LaunchServices lookups and a curl connect were denied and logged.
- * Not proven directly: that job-creation / appleevent-send would be refused if reached (exec and the mach lookups
- * they need are refused first).
+ * sandbox-exec profile (#2945 L4b.4 r1+r2): DENY BY DEFAULT with only what llama-server 1.1.0 was shown to need.
+ *  - exec ONLY `execPath` (the binary's realpath); fork, job creation and Apple Events denied explicitly.
+ *  - network: only bind/serve the loopback port; denials stay logged ("Sandbox: <name>(<pid>) deny(1) network-...").
+ *  - file-read: system paths (SANDBOX_SYSTEM_READ), the binary's keg (binaryReadRoots), the Metal cache, and the model
+ *    file by literal. ALL of $HOME is denied (logged; only its own stat and ~/.CFUserTextEncoding quietly), so
+ *    master.env, ~/.ssh, ~/developer, Keychains, OAuth tokens are unreadable; the model file is re-allowed after it.
+ *  - file-write: /dev/null, /dev/dtracehelper and the Metal cache only. No /private/tmp: OpenMP's KMP registration
+ *    file is denied quietly (the server runs without it).
+ *  - iokit-open: AGXDeviceUserClient + IOSurfaceRootUserClient; shm read: apple.shm.notification_center; six mach
+ *    services (SANDBOX_MACH_ALLOW). No LaunchServices / coreservicesd / nsurlsessiond / configd / mDNSResponder.
+ * Residual local channels (not off-box): the loopback listener by design, and os_log via com.apple.logd (needed).
+ * Proven on pc-server 2026-12-03 (plan §11.18): real server + Qwen3-4B healthy, completion served, 0 children,
+ * 0 denials; exec of open / launchctl / osascript / curl / sh refused; master.env, ~/.ssh, ~/developer, Keychains
+ * unreadable. Not proven directly: job-creation / appleevent-send if reached (exec and their lookups are refused first).
  */
-export function sandboxProfile(port, execPath) {
+export function sandboxProfile(port, execPath, { modelPath, home = os.homedir() } = {}) {
   const p = Number(port);
-  const exe = String(execPath ?? '');
-  if (!path.isAbsolute(exe) || /["\\\u0000-\u001f]/.test(exe)) throw new Error('execPath must be an absolute path without quotes, backslashes or control characters');
+  const exe = sbplPath(execPath, 'execPath');
+  const h = sbplPath(home, 'home');
+  const models = modelPath === undefined || modelPath === null ? [] : [...new Set([sbplPath(modelPath, 'modelPath'), sbplPath(realpathOr(modelPath), 'modelPath')])];
+  const roots = binaryReadRoots(exe, h);
+  const lit = (list) => list.map((x) => ` (literal "${x}")`).join('');
+  const sub = (list) => list.map((x) => ` (subpath "${x}")`).join('');
   const names = (list) => list.map((n) => ` (global-name "${n}")`).join('');
+  const meta = [...new Set(['/var', '/etc', ...roots.flatMap(ancestors)])].filter((d) => d !== h && !h.startsWith(`${d}/`));
   return '(version 1)(deny default)'
     + `(deny network*)(allow network-bind (local ip "localhost:${p}"))(allow network-inbound (local ip "localhost:${p}"))`
     + `(allow process-exec (literal "${exe}"))(deny process-fork)(deny job-creation)(deny appleevent-send)`
-    + '(allow file-read*)(allow file-map-executable)'
-    + '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper")'
-    + ' (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\\.apple\\.metal/") (regex #"^/private/tmp/__KMP_REGISTERED_LIB_[0-9]+$"))'
+    + `(allow file-read*${sub(SANDBOX_SYSTEM_READ)}${sub(roots)} (literal "/") (regex #"${METAL_CACHE}"))`
+    + `(allow file-read-metadata${lit(meta)} (regex #"^/private/var/folders/[^/]+/[^/]+/C$"))`
+    + '(allow file-map-executable)'
+    + `(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (regex #"${METAL_CACHE}"))`
+    + '(deny file-write* (with no-log) (regex #"^/private/tmp/__KMP_REGISTERED_LIB_[0-9]+$"))'
     + '(allow file-ioctl (literal "/dev/dtracehelper"))'
     + '(allow file-issue-extension (require-all (extension-class "com.apple.app-sandbox.read")))'
-    + '(allow sysctl-read)(allow iokit-open)(allow ipc-posix-shm*)(allow signal (target self))(allow process-info* (target self))'
+    + '(allow sysctl-read)(allow signal (target self))(allow process-info* (target self))'
+    + '(allow iokit-open (iokit-user-client-class "AGXDeviceUserClient") (iokit-user-client-class "IOSurfaceRootUserClient"))'
+    + '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))'
     + `(allow mach-lookup${names(SANDBOX_MACH_ALLOW)})`
-    + `(deny mach-lookup (with no-log)${names(SANDBOX_MACH_QUIET_DENY)})`;
+    + `(deny mach-lookup (with no-log)${names(SANDBOX_MACH_QUIET_DENY)})`
+    + `(deny file-read* (subpath "${h}"))`
+    + `(deny file-read* (with no-log) (literal "${h}") (literal "${h}/.CFUserTextEncoding") (literal "/Library/Preferences/.GlobalPreferences.plist"))`
+    + (models.length ? `(allow file-read*${lit(models)})` : '');
 }
 
+function realpathOr(p) {
+  try { return fs.realpathSync(String(p)); } catch { return String(p); }
+}
 /** The binary's realpath (exec rules match the resolved file); the given path when it cannot be resolved (fails closed). */
-function execRealpath(binary) {
-  try { return fs.realpathSync(String(binary)); } catch { return String(binary); }
-}
+const execRealpath = (binary) => realpathOr(binary);
 
-/** argv for spawn(argv[0], argv.slice(1)): sandboxed, 127.0.0.1 only, a local model file, never a download flag. */
+/**
+ * argv for spawn(argv[0], argv.slice(1), {cwd: path.dirname(argv[2])}): sandboxed, 127.0.0.1 only, a local model file,
+ * never a download flag. The REALPATH is exec'd and should run from its own directory: ggml scans the invoked binary's
+ * directory and the cwd for backends, and both must be inside the profile's read roots.
+ */
 export function llamaServerArgv({ binary, modelPath, port, sandboxProfile: profile } = {}) {
   const p = Number(port);
   if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error('port must be an integer 1024-65535');
   if (!path.isAbsolute(String(modelPath ?? ''))) throw new Error('modelPath must be absolute');
-  return ['sandbox-exec', '-p', profile ?? sandboxProfile(p, execRealpath(binary)), String(binary), '--model', modelPath,
+  const exe = execRealpath(binary);
+  return ['sandbox-exec', '-p', profile ?? sandboxProfile(p, exe, { modelPath }), exe, '--model', modelPath,
     '--host', '127.0.0.1', '--port', String(p), '--no-webui', '--ctx-size', '8192', '--parallel', '1'];
 }
 
@@ -398,7 +444,7 @@ export function createLlamaServerManager({
     if (gen !== generation) return { ok: false, reason: 'local_model_unavailable' };
     let c;
     try {
-      c = spawn(argv[0], argv.slice(1), { stdio: 'ignore' });
+      c = spawn(argv[0], argv.slice(1), { stdio: 'ignore', cwd: path.dirname(argv[3]) });
       if (!c) throw new Error('no child');
     } catch {
       return fail('spawn_failed');

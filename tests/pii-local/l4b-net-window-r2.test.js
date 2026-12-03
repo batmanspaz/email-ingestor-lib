@@ -22,6 +22,20 @@ const model = () => load('pii-local-model.js');
 const EXE = '/opt/homebrew/Cellar/llama.cpp/1.1.0/bin/llama-server';
 const HOME = '/Users/someone';
 const MODEL = '/Users/someone/models/pii-bench/m.gguf';
+/** Top-level SBPL clauses of a one-line profile, e.g. '(allow file-read* (subpath "/System") ...)'. */
+function clauses(s) {
+  const out = [];
+  let depth = 0; let start = -1; let inStr = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '"' && s[i - 1] !== '\\') inStr = !inStr;
+    if (inStr) continue;
+    if (ch === '(') { if (depth === 0) start = i; depth += 1; }
+    if (ch === ')') { depth -= 1; if (depth === 0) out.push(s.slice(start, i + 1)); }
+  }
+  return out;
+}
+const allows = (s, op) => clauses(s).filter((c) => c.startsWith(`(allow ${op}`));
 
 describe('r2.1 file-read* is scoped; $HOME is denied apart from the model file', () => {
   it('no unscoped read / iokit / shm allow remains', async () => {
@@ -39,8 +53,9 @@ describe('r2.1 file-read* is scoped; $HOME is denied apart from the model file',
     const { sandboxProfile } = await model();
     const s = sandboxProfile(8089, EXE, { modelPath: MODEL, home: HOME });
     for (const p of ['/System', '/usr/lib', '/dev', '/opt/homebrew/Cellar', '/opt/homebrew/opt']) expect(s).toContain(`(subpath "${p}")`);
+    const reads = allows(s, 'file-read').join(' ');
     for (const p of ['/Users', HOME, '/private/tmp', '/tmp', '/opt/homebrew', '/opt/homebrew/etc', '/private/var/folders']) {
-      expect(s).not.toMatch(new RegExp(`\\(allow file-read\\*[^\\n]*\\(subpath "${p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}"\\)`));
+      expect(reads).not.toContain(`(subpath "${p}")`);
     }
   });
   it('denies all of $HOME (logged), then re-allows only the model file by literal', async () => {
@@ -50,7 +65,8 @@ describe('r2.1 file-read* is scoped; $HOME is denied apart from the model file',
     const allow = s.indexOf(`(allow file-read* (literal "${MODEL}"))`);
     expect(deny).toBeGreaterThan(0);
     expect(allow).toBeGreaterThan(deny); // later rules win in SBPL
-    expect(s.slice(allow)).not.toMatch(/\(allow file-read\*[^)]*\(subpath/); // nothing broader comes after the deny
+    const after = clauses(s.slice(deny)).filter((c) => c.startsWith('(allow'));
+    expect(after).toEqual([`(allow file-read* (literal "${MODEL}"))`]); // nothing broader comes after the deny
   });
   it('no model path -> no model read; the home deny is still there (home defaults to os.homedir())', async () => {
     const { sandboxProfile } = await model();
@@ -61,7 +77,7 @@ describe('r2.1 file-read* is scoped; $HOME is denied apart from the model file',
   it('no /private/tmp write: the OpenMP KMP registration file is denied (quietly), never allowed', async () => {
     const { sandboxProfile } = await model();
     const s = sandboxProfile(8089, EXE, { modelPath: MODEL, home: HOME });
-    expect(s).not.toMatch(/\(allow file-write\*[^\n]*__KMP_REGISTERED_LIB_/);
+    expect(allows(s, 'file-write').join(' ')).not.toMatch(/\/tmp|__KMP_REGISTERED_LIB_/);
     expect(s).toContain('(deny file-write* (with no-log) (regex #"^/private/tmp/__KMP_REGISTERED_LIB_[0-9]+$"))');
   });
   it('a non-Homebrew binary may read only its own bin dir (and a sibling lib dir)', async () => {
