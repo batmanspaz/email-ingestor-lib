@@ -415,21 +415,41 @@ export async function verifyLocal(args = {}) {
   }
 }
 
-async function verifyInner({ buffer, redactedText, kind = 'pdf', streetLineCheck = true, deps = {} }) {
-  const residual = [];
-  const push = (k, surface) => { if (!residual.some((r) => r.kind === k && r.surface === surface)) residual.push({ kind: k, surface }); };
-  const text = String(redactedText ?? '');
+/** Steps 1-2 of the verifier (the redacted text alone: private values left in it, and D10 street lines). */
+function checkRedactedText(text, streetLineCheck, push) {
   const unmasked = text.replace(ANY_MASK, (m) => ' '.repeat(m.length));
-
   // 1. anything private left in the redacted text itself
   for (const v of findPrivateValues(unmasked)) push(v.kind, 'redacted_text');
   // the first five SSN digits left visible beside an SSN mask make the whole number
   const nt = normalise(text);
   if (/(?<!\d)\d{3}[ ._-]\d{2}[ ._-]{0,3}X{3}-X{2}-\d{4}/.test(nt)
       || /(?:ssn|social\s+security|ss\s*#)[^\n]{0,12}(?<!\d)\d{5}[ ._-]{0,3}X{3}-X{2}-\d{4}/i.test(nt)) push('ssn', 'redacted_text');
-
   // 2. D10: a person's street line in cloud-bound text
   if (streetLineCheck && hasPersonStreetLine(text)) push('address', 'street_line');
+  return unmasked;
+}
+
+/**
+ * The text-only half of verifyLocal (#2945 L4b.2): the checks that need no original to re-read. The cloud-text call
+ * (ocr.js extractFromRedactedText) runs it as a last check before anything is sent. Sync; never throws; fails closed.
+ * @returns {{ok:boolean, residual:{kind:string, surface:string}[]}}
+ */
+export function verifyRedactedText(redactedText, { streetLineCheck = true } = {}) {
+  const residual = [];
+  const push = (k, surface) => { if (!residual.some((r) => r.kind === k && r.surface === surface)) residual.push({ kind: k, surface }); };
+  try {
+    checkRedactedText(String(redactedText ?? ''), streetLineCheck, push);
+  } catch {
+    push('unknown', 'verifier_unavailable');
+  }
+  return { ok: residual.length === 0, residual };
+}
+
+async function verifyInner({ buffer, redactedText, kind = 'pdf', streetLineCheck = true, deps = {} }) {
+  const residual = [];
+  const push = (k, surface) => { if (!residual.some((r) => r.kind === k && r.surface === surface)) residual.push({ kind: k, surface }); };
+  const text = String(redactedText ?? '');
+  const unmasked = checkRedactedText(text, streetLineCheck, push);
 
   // 3. cross-OCR: tesseract re-reads the original; each value it finds must be gone AND masked. An empty re-read
   //    (no pages, blank output) proves nothing: fail closed.
