@@ -32,6 +32,7 @@ const XSCRIPT = {
   'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P', 'Օ': 'O', 'օ': 'o',
 };
 const FILLERS = /[\u2800\u3164\u115F\u1160\uFFA0]/g;
+const HAS_FILLER = new RegExp(FILLERS.source); // for .test: a /g regex keeps state between calls
 const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
 /**
  * NFKC, ASCII digits, cross-script lookalikes -> Latin, dash-likes -> '-', odd spaces -> ' '. Every invisible
@@ -132,26 +133,29 @@ function aba(d) {
 // Label sets (verifier's own wording; broader than the detector's). Bare everyday words ('group', 'policy', 'dan')
 // are not labels: 'Group No.' and 'Policy #' are.
 const L = {
-  ssn: /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss\s*#|soc\.?\s*sec|itin|tin|social\s+security(?:\s+(?:number|no\.?|#))?|taxpayer\s+id\w*)(?![a-z])/gi,
+  ssn: /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss\s*#|soc\.?\s*sec|itin|tin|social\s+security(?:\s+(?:number|no\.?|#))?|social(?=[ \t]*[:#])|taxpayer\s+id\w*|tax[ \t]*id(?:entification)?(?:[ \t]*(?:number|no\.?|#))?)(?![a-z])/gi,
   routing: /(?<![A-Za-z])(?:r[o0]uting|rtn|aba|transit)(?![a-z])/gi,
   bank_account: /(?<![A-Za-z])(?:acc[o0]unt|acct|a\/c)(?![a-z])/gi,
-  dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day)|born)(?![a-z])/gi,
-  medical_id: /(?<![A-Za-z])(?:member|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
+  dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day|dt)|b[ -]?day|born)(?![a-z])/gi,
+  medical_id: /(?<![A-Za-z])(?:member|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
   passport: /(?<![A-Za-z])pass?p?ort(?![a-z])/gi,
-  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dl|cdl(?=\s*(?:#|:|no\b|number|(?:licen[cs]e\s+)?[A-Za-z]{0,2}\d))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
+  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dln|dl|cdl(?=\s*(?:#|:|no\b|number|(?:licen[cs]e\s+)?[A-Za-z]{0,2}\d))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
   agi: /(?<![A-Za-z])(?:prior[\s-]*year|py|last[\s-]*year'?s?)\s+(?:agi|adjusted\s+gross)/gi, // contract: prior-year AGI only
   diagnosis: /(?<![A-Za-z])(?:dx|icd(?:[\s-]*10(?:[\s-]*cm)?)?|diagnos[ie]s|cpt|procedure(?:\s+code)?)(?![a-z])/gi,
 };
-const ALL_LABELS = Object.values(L);
+// labelWindow's own NON-global copies: exec on a shared /g regex leaves lastIndex set, and the next matchAll copies it
+// (labels before it were skipped on the next call).
+const ALL_LABELS = Object.values(L).map((re) => new RegExp(re.source, re.flags.replace('g', '')));
 const SSN_WORD = /ssn|s\.s\.n|ss\s*#|soc|social/i;
 const MAX_WINDOW = 120;
 const ALNUM_KINDS = new Set(['medical_id', 'passport', 'dl_id', 'diagnosis']);
 const VALUE = {
-  ssn: { re: /(?<!\d)\d(?:[ ._/~-]{0,2}\d){8}(?!\d)/g, ok: (v, lab) => !/^\d{2}-\d{7}$/.test(v.trim()) || SSN_WORD.test(lab) },
+  // after an SSN label also a 3-2-4 with wider OCR / layout separators: 'SSN: 987:65:4321', '987 = 65 = 4321', '987    65    4321'
+  ssn: { re: /(?<!\d)\d(?:[ ._/~-]{0,2}\d){8}(?!\d)|(?<!\d)\d{3}[ ._/~:=-]{1,6}\d{2}[ ._/~:=-]{1,6}\d{4}(?!\d)/g, ok: (v, lab) => !/^\d{2}-\d{7}$/.test(v.trim()) || SSN_WORD.test(lab) },
   routing: { re: /(?<!\d)\d(?:[ -]?\d){8}(?!\d)/g, ok: () => true },
   bank_account: { re: /(?<!\d)\d(?:[ -]?\d){5,16}(?!\d)/g, ok: () => true },
-  dob: { re: /(?<!\d)(?:\d{1,2}\s?[/.-]\s?\d{1,2}\s?[/.-]\s?\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2} \d{1,2} \d{4}|\d{8}|\d{1,2}[ -][A-Za-z]{3,9}\.?[ ,-]+\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?!\d)/g, ok: () => true },
+  dob: { re: /(?<!\d)(?:\d{1,2}[A-Za-z]{3,9}\d{2,4}|\d{1,2}\s?[/.-]\s?\d{1,2}\s?[/.-]\s?\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2} \d{1,2} \d{4}|\d{8}|\d{1,2}[ -][A-Za-z]{3,9}\.?[ ,-]+\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?!\d)/g, ok: () => true },
   medical_id: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9-]{4,24}|[A-Za-z]{0,4} ?\d{3}(?: \d{3}){1,4})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 3 },
   passport: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9]{6,12}|\d{3,6} \d{3,6})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 5 },
   dl_id: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9-]{5,18}|[A-Za-z]{0,2}\d{3}(?: \d{3}){1,4})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 5 },
@@ -191,7 +195,7 @@ function labelWindow(t, from, kind, labelStart = from) {
   const atLineEnd = eol < t.length && t[eol] === '\n';
   const full = t.slice(from, Math.min(eol, from + MAX_WINDOW));
   let nl = full.length;
-  for (const re of ALL_LABELS) { re.lastIndex = 0; const m = re.exec(full); if (m && m.index > 0 && m.index < nl) nl = m.index; }
+  for (const re of ALL_LABELS) { const m = re.exec(full); if (m && m.index > 0 && m.index < nl) nl = m.index; }
   const head = full.slice(0, nl);
   let win = /\d/.test(head) ? head : full;
   const rest = head.replace(/(?<![A-Za-z])(?:number|no\.?|num|#|id)(?![a-z])/gi, '');
@@ -221,8 +225,7 @@ function labelWindow(t, from, kind, labelStart = from) {
  */
 export function findPrivateValues(text, again = true) {
   // A blank filler may stand for a space ('987\u280065\u28004321') or for nothing ('98\u31647-65-4321'): scan both.
-  const extra = again && FILLERS.test(String(text ?? '')) ? findPrivateValues(String(text).replace(FILLERS, ''), false) : [];
-  FILLERS.lastIndex = 0;
+  const extra = again && HAS_FILLER.test(String(text ?? '')) ? findPrivateValues(String(text).replace(FILLERS, ''), false) : [];
   const folded = foldConfusions(text);
   const raw = normalise(text);
   const found = [];
@@ -239,8 +242,10 @@ export function findPrivateValues(text, again = true) {
   for (const m of folded.matchAll(SSN_SHAPE)) {
     // 'Store 452 12/2026' (a space then a slash) and a column '104\n12\n2026' (a year) are not SSNs
     const core = (x) => x.replace(/\s/g, '');
-    if (/^\s+$/.test(m[1]) && core(m[2]) === '/') continue; // 'Store 452 12/2026'
-    if (/\n/.test(m[1] + m[2]) && !core(m[1] + m[2]) && /^(?:19|20)\d\d$/.test(m[0].slice(-4))) continue;
+    // ...but only when it reads as a date: a year at the end and a middle group that can be a month or day.
+    const dateLike = /^(?:19|20)\d\d$/.test(m[0].slice(-4)) && Number(m[0].match(/\d+/g)[1]) <= 31;
+    if (/^\s+$/.test(m[1]) && core(m[2]) === '/' && dateLike) continue; // 'Store 452 12/2026', never '987 65/4321'
+    if (/\n/.test(m[1] + m[2]) && !core(m[1] + m[2]) && dateLike) continue; // never '987\n65\n1987'
     add('ssn', onlyDigits(m[0]));
   }
   for (const m of folded.matchAll(CARD_RUN)) {
@@ -250,9 +255,11 @@ export function findPrivateValues(text, again = true) {
       const gl = groups[g].d.length;
       // card-shaped starts: a 4-digit group, one unbroken 13-19 digit group, or (only with plain-space separators,
       // never dashes: order numbers like 112-3456789-1234567 stay out) any group of 4+ digits.
-      // odd starts (a 5-, 6- or 12-digit group, then ONE space: '41111 11111 111111', '411111111111 1111') only when
-      // every group in the span has 4+ digits — phones, UPCs and order numbers followed by short numbers stay out.
-      const oddStart = [5, 6, 12].includes(gl) && g + 1 < groups.length && sepAfter(g) === ' ';
+      // odd starts (a 5- to 12-digit group, then ONE space: '41111 11111 111111', '41111111 11111111',
+      // '4111111111 111111') only when every group in the span has 4+ digits — phones, UPCs and order numbers followed
+      // by short numbers stay out. A 13-15 digit group is a card start on its own ('378282246310005 0126': an Amex and
+      // its expiry), never an odd start.
+      const oddStart = gl >= 5 && gl <= 12 && g + 1 < groups.length && sepAfter(g) === ' ';
       if (gl !== 4 && (gl < 13 || gl > 19) && !oddStart) continue;
       let d = '';
       let odd = false; // a long or non-space separator between groups: then only 4-4-4-4 / 4-6-5 shapes count
@@ -269,9 +276,13 @@ export function findPrivateValues(text, again = true) {
         const spanGroups = groups.slice(g, h + 1);
         const lens = spanGroups.map((x) => x.d.length).join(',');
         if (odd && !/^4(,4)+$/.test(lens) && lens !== '4,6,5') continue;
-        // dots/slashes/tildes only as ONE separator used throughout ('4111.1111.1111.1111', never '6005.4831 4924.6282')
-        if ([...seps].some((x) => /[./~]/.test(x)) && seps.size > 1) continue;
+        // dots/slashes/tildes mixed with SPACES read as amounts ('6005.4831 4924.6282'); mixed with dashes they are an
+        // OCR-damaged card ('4111-1111-1111.1111') and count.
+        if ([...seps].some((x) => /[./~]/.test(x)) && seps.size > 1 && [...seps].some((x) => /^ +$/.test(x))) continue;
         if (oddStart && spanGroups.some((x) => x.d.length < 4)) continue;
+        // the wider starts (7-11 digits) only at 16 digits: a 10-digit phone + a 5-digit number (15) passes
+        // Luhn one time in ten
+        if (oddStart && ![5, 6, 12].includes(gl) && d.length !== 16) continue;
         add('card', d);
       }
     }
@@ -313,7 +324,8 @@ const SUFFIXES = ['st', 'street', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulev
   'ct', 'court', 'pl', 'place', 'pkwy', 'parkway', 'hwy', 'highway', 'ter', 'terrace', 'cir', 'circle', 'trl', 'trail',
   'square', 'loop', 'crescent', 'cres', 'pike', 'alley', 'plaza', 'expy', 'fwy', 'cove', 'ridge', 'hts', 'heights'];
 // house number (optionally '-12' or '-B'), 1-6 name words, a suffix — not followed by a price ('EGGS 12 CT  4.99').
-const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b`, 'i');
+// A PO box is a mailing address like a street line ('Ship to: PO Box 4471').
+const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b|(?<![A-Za-z])(?:p\\.?[ ]?o\\.?[ ]?box|post\\s+office\\s+box)[ ]*#?[ ]*\\d{1,8}(?!\\d)`, 'i');
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
 const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
