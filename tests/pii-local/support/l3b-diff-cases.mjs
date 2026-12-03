@@ -1,9 +1,11 @@
 // lib#121 differential cases, shared by the runner (one process per verifier) and the test. Synthetic values only.
 import { generateCorpus, idealRedaction } from './synthetic-docs.mjs';
 
-// The only inputs base held that head may pass: the 'Member Since <date>' false hold (no colon, nothing after the
-// date on its line). 'Acme Hardware LLC 100 Industrial Way' and 'being a member' stay held (HOLD wins).
-export const INTENDED_CLEARS = [
+// Inputs base held that head may pass: NONE. lib#121 is leak-fix only after review r3: all 3 original false holds
+// ('Acme Hardware LLC 100 Industrial Way', 'being a member ... 12345678', 'Member Since 2019 ... AUTH 123456') stay
+// held, as does the 'Member Since 2019' control (HOLD wins).
+export const INTENDED_CLEARS = [];
+const FALSE_HOLDS_KEPT = [
   'EXAMPLE CO\nAccount Rep: Sam\nMember Since 2019\nAUTH 123456\nTOTAL 3.00',
   'EXAMPLE CO\nMember Since 2019\nTOTAL 3.00',
 ];
@@ -25,6 +27,12 @@ export const BODIES = [
   'Rx 1  Date of Birth 01/02/1980', 'Medigap Plan A Member W12345678', 'Medicare Part A Member W12345678',
   'Group A Member W12345678', 'Member Since 2019 W12345678', 'Medigap Plan A Member Since 2019 W12345678',
   'Member Since W12345678', 'Member Since 2019\nW12345678',
+  // lib#121 review r3: a member ID on the line after 'Member Since <date>', and the SHOULD's next-line variants
+  'Member Since 2019\nID: W12345678', 'Member Since 2019\nID W12345678', 'Member Since 2019\n#W12345678',
+  'Member Since 2019\nNo. W12345678', 'Member Since 2019\n(W12345678)', 'Member Since 2019\n*W12345678',
+  'Member Since 2019\nW 1234 5678', 'Member Since 2019\n  ID 12345678', 'Member Since 2019\nJane Roe W12345678',
+  'Member Since 2019\nJANE ROE\nW12345678', 'Member Since Jan 2019\nPlan: XYZ123456789',
+  'Member Since 01/2019\nIdentification W12345678', 'Member Since 2019\nW 12345678', 'Member Since 2019\n\fW12345678',
   // #3550 pinned leaks
   '987 65/4321', '987\n65\n1987', '41111111 11111111', '4111111111 111111', '4111-1111-1111.1111',
   'SSN: 987:65:4321', 'SSN 987 = 65 = 4321', 'SSN 987    65    4321', 'Social: 987654321', 'Tax ID 987654321',
@@ -32,7 +40,7 @@ export const BODIES = [
   'Chart # 1234567', 'IBAN GB82WEST12345698765432', 'Ship to: PO Box 4471, Springfield IL 62704',
 ];
 const WHOLE = [
-  ...INTENDED_CLEARS,
+  ...FALSE_HOLDS_KEPT,
   'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00',
   'EXAMPLE CO\nThank you for being a member\n\n12345678 items\nTOTAL 3.00',
   'EXAMPLE CO\nMember Name: Jane Roe   DOB: [REDACTED-DOB]\nTOTAL 3.00',

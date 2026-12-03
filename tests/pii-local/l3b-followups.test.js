@@ -21,12 +21,11 @@ describe('leaks still open', () => {
   ])('held: %j', async (b) => { expect(await held(b)).toBe(true); });
 });
 
-describe('false holds still open', () => {
+describe('must pass (never held at base either)', () => {
   it.each([
     'EXAMPLE CO\nMember Name: Jane Roe   DOB: [REDACTED-DOB]\nTOTAL 3.00',
     'EXAMPLE CO\nAccount Holder: Jane Roe   SSN: XXX-XX-4321\nTOTAL 3.00',
     'ACME HARDWARE\nwww.acme.example\n100 Industrial Way\nTOTAL 3.00',
-    'EXAMPLE CO\nAccount Rep: Sam\nMember Since 2019\nAUTH 123456\nTOTAL 3.00',
   ])('ok: %j', async (t) => { expect((await run(t, t)).ok).toBe(true); });
 });
 
@@ -38,7 +37,6 @@ describe('#3550 controls: the new rules add no false holds', () => {
     'EXAMPLE CO\nStore 452 12/2026\nTOTAL 3.00', // a store number and a month/year
     'EXAMPLE CO\n104\n12\n2026\nTOTAL 3.00', // a date column
     'EXAMPLE CO\n6005.4831 4924.6282\nTOTAL 3.00', // dotted amounts
-    'EXAMPLE CO\nMember Since 2019\nTOTAL 3.00',
     'EXAMPLE CO\nSocial media @example\nTOTAL 3.00',
     'EXAMPLE CO\nTel 4155550100 12344\nTOTAL 3.00', // a phone + 5 digits, 15 digits that pass Luhn: pins the 16-digit rule
   ])('ok: %j', async (t) => { expect((await run(t, t)).ok).toBe(true); });
@@ -70,5 +68,9 @@ describe('accepted false hold: HOLD wins', () => {
   it.each([
     'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00',
     'EXAMPLE CO\nThank you for being a member\n\n12345678 items\nTOTAL 3.00',
+    // r3: the 'Member Since' clear let a next-line member ID through; it is gone and base's bare 'member' label stays
+    'EXAMPLE CO\nAccount Rep: Sam\nMember Since 2019\nAUTH 123456\nTOTAL 3.00',
+    'EXAMPLE CO\nMember Since 2019\nTOTAL 3.00',
+    'Acme Clinic LLC\nStatement of services\nPatient copy\nMember Since 2019\nID: W12345678',
   ])('held: %j', async (t) => { expect((await run(t, t)).ok).toBe(false); });
 });
