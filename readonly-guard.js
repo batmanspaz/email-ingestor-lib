@@ -64,6 +64,41 @@ function attachLabel(err, label) {
   if (label) err.accountLabel = label;
 }
 
+/**
+ * Mailboxes that are read-only in this library WHATEVER the caller passes (tasks.db #3407, Paul 2026-11-25 / 11-27):
+ * Amy's two mailboxes. GmailClient's constructor and fromTokenFile force readOnly (layers 1-3) for every spelling of
+ * these, so a producer that forgets `readOnly: true` still gets a read-only client and the exact-gmail.readonly scope
+ * check. Hard-coded on purpose: no config, env or option can make them writable. collagesoup@gmail.com is the shared
+ * store inbox, NOT one of Amy's: it is deliberately absent.
+ */
+export const FORCED_READ_ONLY_ACCOUNTS = Object.freeze(['emilee.stone@collagesoup.com', 'charmingsamstudio@gmail.com']);
+
+/**
+ * Canonical form of an address: the address out of "Name <addr>", trimmed, lower-cased, +alias dropped, and for
+ * gmail.com / googlemail.com dots dropped and the domain unified. So the forced list holds for every spelling.
+ * @param {unknown} account
+ * @returns {string}
+ */
+function canonicalAccount(account) {
+  const s = String(account ?? '').trim();
+  const m = s.match(/<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
+  const e = (m ? m[1] : s).trim().toLowerCase();
+  const at = e.lastIndexOf('@');
+  if (at < 1) return e;
+  let local = e.slice(0, at).split('+')[0];
+  let domain = e.slice(at + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') { local = local.replace(/\./g, ''); domain = 'gmail.com'; }
+  return `${local}@${domain}`;
+}
+
+const FORCED_CANONICAL = new Set(FORCED_READ_ONLY_ACCOUNTS.map(canonicalAccount));
+
+/** True for every spelling of a FORCED_READ_ONLY_ACCOUNTS address. */
+export function isForcedReadOnlyAccount(account) {
+  if (typeof account !== 'string' || !account.includes('@')) return false;
+  return FORCED_CANONICAL.has(canonicalAccount(account));
+}
+
 /** The only API verbs a read-only account may call. */
 export const READ_VERBS = new Set(['get', 'list', 'getProfile']);
 

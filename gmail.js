@@ -16,7 +16,7 @@ import os from 'os';
 import { randomBytes } from 'crypto';
 import {
   guardGmailApi, denyWrite, emitDenial, ReadOnlyScopeError, TokenFileInvalidError, TokenFileMissingError,
-  RefreshTokenMissingError, OAuthClientFileError, READONLY_SCOPE, safeScopeList,
+  RefreshTokenMissingError, OAuthClientFileError, READONLY_SCOPE, safeScopeList, isForcedReadOnlyAccount,
 } from './readonly-guard.js';
 
 const CRED_DIR = path.join(os.homedir(), 'claude/shared/config/credentials');
@@ -320,7 +320,8 @@ export class GmailClient {
     this.entity = config.entity || 'Unknown';
     this.#accountLabel = config.accountLabel;
 
-    const readOnly = config.readOnly === true;
+    // #3407: Amy's mailboxes are read-only whatever the caller passes (readonly-guard.js FORCED_READ_ONLY_ACCOUNTS).
+    const readOnly = config.readOnly === true || isForcedReadOnlyAccount(config.account);
     // A readOnly client gets its OWN GoogleApis instance (own _options, own AuthPlus): the
     // shared `google` singleton is process-global, so `google.options({adapter, params:{...}})`
     // from any other module would otherwise change every request this client makes.
@@ -358,7 +359,8 @@ export class GmailClient {
    *   error and set as err.accountLabel, so a fatal log says WHICH mailbox when addresses mask alike
    * @param {boolean} [opts.readOnly=false] — refuse every Gmail write for this account.
    *   NOTE: called WITHOUT `{ readOnly: true }` this builds a WRITABLE client (other callers
-   *   depend on it); a protected mailbox must always pass the option.
+   *   depend on it); a protected mailbox must always pass the option. Exception (#3407): the
+   *   FORCED_READ_ONLY_ACCOUNTS (Amy's mailboxes) are read-only whatever is passed.
    * @returns {GmailClient}
    */
   static fromTokenFile(account, entity, opts = {}) {
@@ -377,12 +379,14 @@ export class GmailClient {
 
     if (!refreshToken) throw new RefreshTokenMissingError(account, accountLabel);
 
-    if (opts?.readOnly === true) assertReadOnlyScopes(account, tokenData, accountLabel);
+    // #3407: forced for Amy's mailboxes, so their token must be exactly gmail.readonly whatever the caller passes.
+    const readOnly = opts?.readOnly === true || isForcedReadOnlyAccount(account);
+    if (readOnly) assertReadOnlyScopes(account, tokenData, accountLabel);
 
     const { clientId, clientSecret } = resolveClientCredentials(tokenData, accountLabel);
 
     return new GmailClient({
-      account, refreshToken, clientId, clientSecret, entity, readOnly: opts?.readOnly === true, accountLabel,
+      account, refreshToken, clientId, clientSecret, entity, readOnly, accountLabel,
     });
   }
 
