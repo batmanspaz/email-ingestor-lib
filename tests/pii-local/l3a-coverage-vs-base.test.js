@@ -33,6 +33,13 @@ export const REPROS = [
   // r1 #4
   '987-65-4321-987-65-\n4321',
   '987-65-4321-987 - 65 - 4321',
+  // r2: a dash-before-SSN candidate on a non-SSN label must not steal a value the card rule masked on base
+  'Member ID ABCDEFGHIJ1234-987-65-4328-5',
+  'Routing Number   Account Number\n021000021   4111-1111-987-65-4329-55\n',
+  'Member ID 4111-1111-987-65-4329',
+  'Account 4111-1111-987-65-4329',
+  'Routing 021000021-987-65-4321',
+  'Account 000123456789-987-65-4321-5',
   // the original follow-up 2 row
   'SSN   DOB\n987-65-4321   01/02/1980\n4155550100   2026-11-02\n',
 ];
@@ -44,20 +51,53 @@ describe('#3544 coverage: head masks every character base masked', () => {
     for (const noise of [0, 0.15]) for (const d of generateCorpus({ perClass: 200, seed: 31, noise })) if (lost(d.text).length) bad += 1;
     expect(bad).toBe(0);
   });
-  it('seeded fuzz: 30,000 mixes of PII atoms and table headers', () => {
+  it('seeded fuzz: 60,000 mixes of PII atoms and table headers', () => {
     let seed = 4242;
     const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
     const pick = (a) => a[Math.floor(r() * a.length)];
     const atoms = ['4111111111111111', '4111 1111 1111 1111', '378282246310005', '987-65-4321', '987 - 65 - 4321', '987-65-\n4321',
       '987654321', '876543210', 'SSN', 'SSN   DOB', 'Routing Number   Account Number', 'SSN   Account', 'Account', 'DOB',
       '01/02/1980', '1980-01-02', '021000021', '000123456789', '12345678901234', '1234 5678 9012', 'see 2 attached',
-      '4155550100', '2026-11-02', '123', '55', '5', 'Qty 2', 'x'];
-    const seps = [' ', '   ', '\n', '\t', '-', ' - ', ': '];
+      '4155550100', '2026-11-02', '123', '55', '5', 'Qty 2', 'x',
+      // r2: Luhn-valid 13-19 digit runs (whole, dashed, split before a 3-2-4), 3-2-4 tails with and without '-digit'
+      '4111111111111', '4111-1111-1111-1111', '6011000990139424', '4111111111111111111', '4111-1111-', '1234-',
+      '987-65-4328', '987-65-4328-5', '987-65-4329-55', '-987-65-4321', 'ABCDEFGHIJ1234-',
+      'Member ID', 'Member ID ', 'Account ', 'Routing ', 'Routing Number', 'Acct #', 'MRN'];
+    const seps = [' ', '   ', '\n', '\t', '-', ' - ', ': ', '', ''];
     const fails = [];
-    for (let i = 0; i < 30000; i++) {
+    for (let i = 0; i < 60000; i++) {
       let t = '';
       const k = 2 + Math.floor(r() * 7);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      if (lost(t).length && fails.length < 5) fails.push(t);
+    }
+    expect(fails).toEqual([]);
+  }, 120_000);
+
+  it('structured fuzz: label + prefix + 3-2-4 tail (Luhn-valid across the join or not) + suffix', () => {
+    // The r2 leak class: a labelled value whose dash-glued SSN-shaped tail is also part of a Luhn-valid card run.
+    // Random atom mixes almost never hit a Luhn-valid join, so this builds them on purpose.
+    let seed = 77;
+    const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const pick = (a) => a[Math.floor(r() * a.length)];
+    const dig = (n) => Array.from({ length: n }, () => Math.floor(r() * 10)).join('');
+    const luhnOk = (d) => { let sum = 0; for (let k = 0; k < d.length; k++) { let n = +d[d.length - 1 - k]; if (k % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; } return sum % 10 === 0; };
+    const labels = ['Member ID ', 'Account ', 'Acct # ', 'Routing ', 'Routing Number ', 'MRN ', 'SSN ', 'DOB ', '', 'Routing Number   Account Number\n021000021   ', 'SSN   Account\n987654321   '];
+    const prefixes = ['', 'ABCDEFGHIJ', 'AB', '4111-1111-', '4111-', '1234-', '021000021-', '000123456789-', '41111111-', '601100099-'];
+    const suffixes = ['', '-5', '-55', '-1234', ' 2026', '\n', '-\n5'];
+    const fails = [];
+    for (let i = 0; i < 20000; i++) {
+      const pre = pick(prefixes);
+      const suf = pick(suffixes);
+      let tail = `${dig(3)}-${dig(2)}-${dig(4)}`;
+      if (r() < 0.6) { // make prefix digits + tail (+ suffix digits) Luhn-valid by fixing the last tail digit
+        const sufD = suf.replace(/\D/g, '');
+        for (let c = 0; c < 10; c++) {
+          const t = tail.slice(0, -1) + c;
+          if (luhnOk(pre.replace(/\D/g, '') + t.replace(/\D/g, '') + (r() < 0.5 ? sufD : ''))) { tail = t; break; }
+        }
+      }
+      const t = `${pick(labels)}${pre}${pre.endsWith('-') || !pre ? '' : '-'}${tail}${suf}`;
       if (lost(t).length && fails.length < 5) fails.push(t);
     }
     expect(fails).toEqual([]);
