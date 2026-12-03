@@ -132,14 +132,12 @@ function aba(d) {
 
 // Label sets (verifier's own wording; broader than the detector's). Bare everyday words ('group', 'policy', 'dan')
 // are not labels: 'Group No.' and 'Policy #' are.
-// 'Member' is a label in every layout ('MEMBER' over its value, 'Member - W123', 'Plan A Member W123'), except
-// 'Member Since <year or date>' alone on its line, when the next line does not start with an ID-shaped token.
 const L = {
   ssn: /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss\s*#|soc\.?\s*sec|itin|tin|social\s+security(?:\s+(?:number|no\.?|#))?|social(?=[ \t]*[:#])|taxpayer\s+id\w*|tax[ \t]*id(?:entification)?(?:[ \t]*(?:number|no\.?|#))?)(?![a-z])/gi,
   routing: /(?<![A-Za-z])(?:r[o0]uting|rtn|aba|transit)(?![a-z])/gi,
   bank_account: /(?<![A-Za-z])(?:acc[o0]unt|acct|a\/c)(?![a-z])/gi,
   dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day|dt)|b[ -]?day|born)(?![a-z])/gi,
-  medical_id: /(?<![A-Za-z])(?:member(?![ \t]+since[ \t]+(?:(?:19|20)\d\d|[A-Za-z]{3,9}\.?[ \t]+(?:19|20)\d\d|\d{1,2}[/-](?:\d{1,2}[/-])?(?:19|20)?\d\d)[ \t]*(?:$|\n(?![ \t\n]*[A-Za-z-]*\d)))|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
+  medical_id: /(?<![A-Za-z])(?:member|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
   passport: /(?<![A-Za-z])pass?p?ort(?![a-z])/gi,
   dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dln|dl|cdl(?=\s*(?:#|:|no\b|number|(?:licen[cs]e\s+)?[A-Za-z]{0,2}\d))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
