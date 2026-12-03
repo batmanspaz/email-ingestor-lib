@@ -302,14 +302,17 @@ function record(file, ev) {
 }
 function heldIn(file, cause) {
   record(file, { t: 'held', cause, at: stamp() });
-  return { ...HELD };
+  // #2945 L4b.3 (Paul Q6): an all-empty document is a content outcome with its own pipeline reason; every other cause
+  // (engine failures, encrypted, sideways) stays vision_unavailable.
+  return cause === 'blank_document' ? { ...HELD, reason: 'blank_document' } : { ...HELD };
 }
 
 /**
  * @param {Buffer} buffer document bytes (PDF or image)
  * @param {{kind?:'pdf'|'image', deps?:{execFile?:Function, cliPath?:string, osBuild?:()=>Promise<string>, timeoutMs?:number}}} o
  *   (a caller's `filename`, if passed, is ignored on purpose)
- * @returns {Promise<{ok:true, engine:'vision', text:string, pages:object[], osBuild:string|null}|{ok:false, held:true, reason:'vision_unavailable'}>}
+ * @returns {Promise<{ok:true, engine:'vision', text:string, pages:object[], osBuild:string|null, page_count:number,
+ *   skipped_pages:number[], content_partial:boolean}|{ok:false, held:true, reason:'vision_unavailable'|'blank_document'}>}
  */
 export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = {}) {
   const execFile = deps.execFile ?? defaultExecFile;

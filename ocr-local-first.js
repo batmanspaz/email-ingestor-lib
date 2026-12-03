@@ -20,7 +20,8 @@ import { COUNT_KEYS, COUNT_KEY_OF, maskFor } from './pii-rules.js';
 export const CLOUD_TEXT_CLASSES = Object.freeze(['receipt', 'invoice', 'order_confirmation']);
 export const LOCAL_ONLY_CLASSES = Object.freeze(['statement', 'medical', 'id_document', 'tax_return', 'legal']);
 export const PIPELINE_HELD_REASONS = Object.freeze([
-  'class_unknown', 'local_model_invalid', 'local_model_timeout', 'low_confidence', 'verify_residual', 'vision_unavailable',
+  'blank_document', 'class_unknown', 'local_model_invalid', 'local_model_timeout', 'low_confidence', 'verify_residual',
+  'vision_unavailable',
 ]);
 export const MIN_CLASS_CONFIDENCE = 0.7;
 export const PIPELINE_LIMITS = Object.freeze({ docMs: 60_000, pageMs: 15_000 });
@@ -148,6 +149,24 @@ function applySpans(text, spans) {
 }
 
 const held = (reason) => ({ ok: false, held: true, reason: PIPELINE_HELD_REASONS.includes(reason) ? reason : 'verify_residual' });
+
+// ── page facts (#2945 L4b.3, Paul Q6) ──────────────────────────────────────────────────────────────
+// Skipped blank pages never hold; the caller only learns how many there were. skipped_pages is an INTEGER count
+// (never the list: page numbers of a document are not the caller's business), and malformed facts read as none.
+const nonNegInt = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
+function skippedCount(v) {
+  if (Array.isArray(v)) return v.length;
+  return nonNegInt(v) ?? 0;
+}
+/** {page_count, skipped_pages, content_partial} from an OCR or pipeline result; `pagesRead` is the fallback count. */
+function pageFacts(r, pagesRead) {
+  const skipped = skippedCount(r?.skipped_pages);
+  return {
+    page_count: nonNegInt(r?.page_count) ?? pagesRead,
+    skipped_pages: skipped,
+    content_partial: r?.content_partial === true || skipped > 0,
+  };
+}
 const TIMEOUT = Symbol('timeout');
 function withTimeout(promise, ms, onTimeout) {
   let timer;
@@ -178,6 +197,7 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
     try {
       const ocrAc = new AbortController();
       const ocr = await withTimeout(Promise.resolve().then(() => localOcr(buffer, { kind, signal: ocrAc.signal })), left(), () => ocrAc.abort());
+      if (ocr !== TIMEOUT && ocr?.ok === false && ocr.reason === 'blank_document') return held('blank_document'); // Q6
       if (ocr === TIMEOUT || !ocr || ocr.ok !== true || typeof ocr.text !== 'string') return held('vision_unavailable');
       const ruled = rules(ocr.text) ?? {};
       const ruleText = typeof ruled.text === 'string' ? ruled.text : null;
@@ -223,6 +243,7 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
       return {
         ok: true, text, docClass: m.docClass, confidence: m.confidence, verified: true, counts,
         engine: ocr.engine, pages: Array.from({ length: pages }, (_, k) => ({ page: Number(ocr.pages?.[k]?.page) || k + 1 })), route,
+        ...pageFacts(ocr, pages),
       };
     } catch {
       return held('verify_residual'); // an unexpected throw is held; its message (which may hold text) is dropped
@@ -246,12 +267,13 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
     const route = routeForClass(r);
     if (route === 'held') return heldOut(heldReasonForClass(r));
     if (r.route !== undefined && r.route !== route) return heldOut('verify_residual');
+    const facts = pageFacts(r, Array.isArray(r.pages) ? r.pages.length : 1);
     if (route === 'local_only') {
-      return { ok: true, route, rawText: r.text, structured: null, docClass: r.docClass, counts: r.counts };
+      return { ok: true, route, rawText: r.text, structured: null, docClass: r.docClass, counts: r.counts, ...facts };
     }
     try {
       const out = await cloudText({ text: r.text, docClass: r.docClass });
-      return { ...out, route, docClass: r.docClass, counts: r.counts };
+      return { ...out, route, docClass: r.docClass, counts: r.counts, ...facts };
     } catch {
       return { ok: false, failureReason: 'cloud_text_failed', route, rawText: null, structured: null };
     }

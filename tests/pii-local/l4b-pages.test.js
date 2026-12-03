@@ -1,4 +1,4 @@
-// #2945 L4b item 3 RED (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b.3; Paul Q6 2026-12-02 22:22 PT).
+// #2945 L4b item 3 (RED first at 95228de, now GREEN) (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b.3; Paul Q6 2026-12-02 22:22 PT).
 //
 // createLocalPipeline / ocrLocalFirst pass through pages, page_count, skipped_pages (an INTEGER count, never the list)
 // and content_partial. Q6: skipped blank pages never hold (a content_partial receipt still routes cloud_text); an
