@@ -141,6 +141,32 @@ const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)
  * the value is the FIRST match of `value` starting within `window` chars after the label (the first one only:
  * looking further is how values bleed into neighbouring fields). `accept(valueText)` returns a kind or null.
  */
+/**
+ * The SSN-class label, one source for both SSN detectors: this file's `ssn` rule and pii-labelled-ssn.js
+ * (countLabelledSsn). Case-insensitive; callers add their own boundaries. lib#129 r1: dotted / abbreviated / dashed
+ * forms (S.S.N., S-S-N, S.S. No., Soc. Sec. No., Soc-Sec-No, Social Sec. No.).
+ */
+// Between label words: spaces / tabs, or ONE line break with spaces around it ('Social\nSecurity', lib#129 r2).
+// Compound labels joined by '/', one source (intake#419 r2): the labels below are built from these, and a consumer that
+// splits text on '/' (Intake's key-normalised pass) keeps exactly these whole. No other label holds a '/'.
+const SLASH_SSN_ITIN = String.raw`ssn[ \t]*\/[ \t]*itin`;
+const SLASH_AC = String.raw`a\/c`;
+export const SLASH_LABEL_SOURCES = Object.freeze([SLASH_SSN_ITIN, SLASH_AC]);
+const LW = String.raw`(?:[ \t]*\r?\n[ \t]*|[ \t]+)`; // one or more
+const LW0 = String.raw`(?:[ \t-]*\r?\n[ \t-]*|[ \t-]*)`; // zero or more (a '-' allowed: 'Soc-Sec-No')
+export const SSN_LABEL_ALTERNATION = [
+  String.raw`social${LW}sec(?:urity|\.)?(?:${LW0}(?:numbers?|no\.?|#))?`,
+  String.raw`soc\.?${LW0}sec\.?(?:urity)?(?:${LW0}(?:no\.?|numbers?|#))?`,
+  SLASH_SSN_ITIN,
+  String.raw`s\.[ \t]?s\.${LW0}(?:no\.?|numbers?|#)`,
+  String.raw`ss${LW0}#`,
+  String.raw`s[.-]?s[.-]?n\.?`,
+  String.raw`ssns?`,
+  String.raw`itin`,
+  String.raw`tin`,
+  String.raw`taxpayer${LW}id(?:entification)?${LW}(?:number|no\.?)`,
+].join('|');
+
 const LABELLED = [
   {
     name: 'medical_id',
@@ -150,7 +176,7 @@ const LABELLED = [
   },
   {
     name: 'ssn',
-    label: /(?<![A-Za-z])(?:social[ \t]+security(?:[ \t]+(?:numbers?|no\.?|#))?|soc\.?[ \t]*sec\.?(?:urity)?(?:[ \t]*(?:no\.?|numbers?|#))?|ss[ \t]*#|ssn[ \t]*\/[ \t]*itin|ssns?|itin|tin|taxpayer[ \t]+id(?:entification)?[ \t]+(?:number|no\.?))(?![a-z])/gi,
+    label: new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])`, 'gi'),
     value: DIGIT_TOKEN,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
@@ -202,7 +228,7 @@ const LABELLED = [
   },
   {
     name: 'bank_account',
-    label: /(?<![A-Za-z])(?:accounts?|acct\.?|a\/c|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|numbers?|#|num\.?))?/gi,
+    label: new RegExp(String.raw`(?<![A-Za-z])(?:accounts?|acct\.?|${SLASH_AC}|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|numbers?|#|num\.?))?`, 'gi'),
     value: DIGIT_TOKEN,
     accept: (v) => {
       const d = v.replace(/\D/g, '');
