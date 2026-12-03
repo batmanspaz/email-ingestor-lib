@@ -74,9 +74,10 @@ describe('bank account / routing (label-anchored)', () => {
     expect(r.counts.bank).toBe(1);
   });
   it('still redacts a labeled 9-digit routing that FAILS the checksum (fail toward privacy) as a bank_account', () => {
-    const r = maskText('RTN 123456780');
+    // #2945 L3a fixture fix: 123456780 PASSES the ABA checksum (3*12 + 7*15 + 9 = 150); 123456781 really fails it.
+    const r = maskText('RTN 123456781');
     expect(r.findings[0].kind).toBe('bank_account');
-    expect(r.text).not.toContain('123456780');
+    expect(r.text).not.toContain('123456781');
   });
   for (const [input, token] of [
     ['Account number: 555019283746', 'Account number: [REDACTED-BANK]'],

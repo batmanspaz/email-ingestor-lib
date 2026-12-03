@@ -13,9 +13,10 @@
  * anything that cannot be redacted AND verified is HELD.
  */
 
-export const PII_KINDS = ['ssn', 'itin', 'bank_account', 'routing', 'dob', 'efile_pin', 'agi', 'dl_id'];
-/** Roll-up keys used in events/reports: ssn (ssn+itin), bank (account+routing), dob, pin (efile_pin+agi), id (dl_id). */
-export const COUNT_KEYS = ['ssn', 'bank', 'dob', 'pin', 'id'];
+// #2945 L3a: the pure rules layer (detectPii / maskText / sanitizeFilename, PII_KINDS, COUNT_KEYS) lives in
+// pii-rules.js and is re-exported here. PII_KINDS grew card/passport/address/medical_id/diagnosis and COUNT_KEYS
+// grew to the 9 #2945 roll-up keys (Paul D11, 2026-12-02). The file/PDF engine below is still the Phase 0 stub.
+export { PII_KINDS, COUNT_KEYS, detectPii, maskText, sanitizeFilename } from './pii-rules.js';
 export const MODES = ['off', 'shadow', 'enforce'];
 export const REPORT_SCHEMA = 'pii-redaction-report/v1';
 export const HELD_REASONS = [
@@ -56,39 +57,10 @@ function notImplemented(name) {
 }
 
 /** @typedef {{kind:string,start:number,end:number,length:number,mask:string}} Finding */
-/** @typedef {{ssn:number,bank:number,dob:number,pin:number,id:number}} Counts */
+/** @typedef {Record<'ssn'|'bank'|'card'|'dob'|'pin'|'id'|'passport'|'address'|'medical', number>} Counts */
 
-/**
- * Pure detector. Finds private numbers in plain text.
- * @param {string} text
- * @param {{labelWindow?:number}} [opts]
- * @returns {Finding[]}
- */
-export function detectPii(text, opts) { // eslint-disable-line no-unused-vars
-  throw notImplemented('detectPii');
-}
 
-/**
- * Make a file or archive-member NAME safe to show/store (R2, Sonnet C2, Opus D14/H11): names are content — the
- * producers put them in the envelope subject (-> tier-2 LLM), manifests, archive and vault paths, logs.
- * Masks every PII pattern maskText would (SSN -> XXX-XX-1234 etc.), strips path separators / '..' / control
- * characters, keeps the extension. Pure.
- * @param {string} name
- * @returns {string}
- */
-export function sanitizeFilename(name) { // eslint-disable-line no-unused-vars
-  throw notImplemented('sanitizeFilename');
-}
 
-/**
- * Pure masker. SSN/ITIN -> XXX-XX-<last4>; bank_account -> [REDACTED-BANK]; routing -> [REDACTED-ROUTING];
- * dob -> [REDACTED-DOB]; efile_pin -> [REDACTED-PIN]; agi -> [REDACTED-AGI]; dl_id -> [REDACTED-ID].
- * Idempotent: maskText(maskText(x).text).findings is empty.
- * @returns {{text:string, findings:Finding[], counts:Counts}}
- */
-export function maskText(text, opts) { // eslint-disable-line no-unused-vars
-  throw notImplemented('maskText');
-}
 
 /**
  * @typedef {object} RedactResult
