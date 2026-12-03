@@ -274,20 +274,23 @@ describe('v2 manager: one record per server; the caller scans explicit records',
     expect(mgr.windowRecords().map((r) => r.pid)).toEqual([701]);
     cleanup();
   });
-  it('an unavailable scan keeps every record; attempts are sticky (a later clean scan never erases them)', async () => {
+  it('an unavailable scan keeps every record (degraded until they are scanned); attempts are sticky (a later clean scan never erases them)', async () => {
     const { mgr, cleanup } = await manager([fakeChild(4242), fakeChild(4343)]);
     await mgr.start();
     await mgr.stop();
     await sleep(20);
     expect(await mgr.checkNetAttempts({ records: mgr.windowRecords(), settleMs: 0, logShow: vi.fn(async () => 'garbage') })).toEqual(UNAVAILABLE);
     expect(mgr.windowRecords()).toHaveLength(1);
+    expect(mgr.health().status).toBe('degraded');
+    expect(mgr.health().checks).toContainEqual({ id: 'net_check_unavailable', ok: false });
     expect(await mgr.checkNetAttempts({ records: mgr.windowRecords(), settleMs: 0, logShow: vi.fn(async () => ndjson(deny(4242), deny(4242), trailer(2))) })).toEqual({ ok: true, count: 2 });
     await mgr.start();
     await mgr.stop();
     await sleep(20);
     await mgr.checkNetAttempts({ records: mgr.windowRecords(), settleMs: 0, logShow: clean() });
     expect(mgr.health()).toMatchObject({ status: 'failed', net_attempts: 2 });
-    expect(mgr.health().checks.filter((c) => !c.ok).map((c) => c.id)).toEqual(expect.arrayContaining(['net_attempts', 'net_check_unavailable']));
+    // the unchecked window was checked later: no longer degraded, but the attempts it found stay
+    expect(mgr.health().checks.filter((c) => !c.ok).map((c) => c.id)).toEqual(['net_attempts']);
     expect(JSON.stringify(mgr.health())).not.toContain(SECRET);
     cleanup();
   });
