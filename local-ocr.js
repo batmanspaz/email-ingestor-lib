@@ -8,6 +8,7 @@
  * stderr and exception text are dropped: they can quote the document.
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 
 export const VISION_OCR_SCHEMA = Object.freeze({
   type: 'object',
@@ -66,6 +67,7 @@ function validate(j) {
       }
       lines.push(line);
     }
+    if (!lines.some((l) => l.text.trim())) return null; // a page with no text (blank, locked, cropped) is never a success
     const page = { page: p.page, lines };
     if (isNum(p.width)) page.width = p.width;
     if (isNum(p.height)) page.height = p.height;
@@ -75,7 +77,7 @@ function validate(j) {
 }
 
 /** Default spawner: resolves {code, stdout, stderr}; rejects on spawn error or timeout (child killed). */
-function defaultExecFile(cmd, argv, { input, timeout }) {
+function defaultExecFile(cmd, argv, { input, timeout, signal }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, argv, { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = [];
@@ -102,6 +104,10 @@ function defaultExecFile(cmd, argv, { input, timeout }) {
       clearTimeout(timer);
       resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: '' });
     });
+    if (signal) {
+      const onAbort = () => { if (done) return; done = true; clearTimeout(timer); child.kill('SIGKILL'); const e = new Error('aborted'); e.name = 'AbortError'; reject(e); };
+      if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
+    }
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
@@ -114,41 +120,67 @@ async function defaultOsBuild() {
 
 const HELD = Object.freeze({ ok: false, held: true, reason: 'vision_unavailable' });
 
+// Process-wide run stats for health (Rule 13). Cause codes only — never document text, paths or stderr.
+const STATS = { lastSuccessAt: null, lastFailure: null, consecutiveFailures: 0 };
+export function resetLocalOcrStats() { STATS.lastSuccessAt = null; STATS.lastFailure = null; STATS.consecutiveFailures = 0; }
+function held(cause) { STATS.lastFailure = cause; STATS.consecutiveFailures += 1; return { ...HELD }; }
+
 /**
  * @param {Buffer} buffer document bytes (PDF or image)
  * @param {{kind?:'pdf'|'image', deps?:{execFile?:Function, cliPath?:string, osBuild?:()=>Promise<string>, timeoutMs?:number}}} o
  *   (a caller's `filename`, if passed, is ignored on purpose)
  * @returns {Promise<{ok:true, engine:'vision', text:string, pages:object[], osBuild:string|null}|{ok:false, held:true, reason:'vision_unavailable'}>}
  */
-export async function runLocalOcr(buffer, { kind = 'pdf', deps = {} } = {}) {
+export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = {}) {
   const execFile = deps.execFile ?? defaultExecFile;
   const cliPath = deps.cliPath ?? process.env.PII_VISION_OCR_CLI;
   const timeout = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || !cliPath) return { ...HELD };
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return { ...HELD }; // a caller error, not an OCR failure
+  if (!cliPath) return held('cli_unset');
   try {
     const argv = ['-p', DENY_NET, cliPath, '--kind', kind === 'image' ? 'image' : 'pdf'];
-    const r = await execFile('sandbox-exec', argv, { input: buffer, timeout, maxBuffer: MAX_STDOUT });
-    if (!r || r.code !== 0 || typeof r.stdout !== 'string') return { ...HELD };
+    const r = await execFile('sandbox-exec', argv, { input: buffer, timeout, maxBuffer: MAX_STDOUT, signal });
+    if (!r || r.code !== 0 || typeof r.stdout !== 'string') return held('exit_nonzero');
     let j;
-    try { j = JSON.parse(r.stdout); } catch { return { ...HELD }; }
+    try { j = JSON.parse(r.stdout); } catch { return held('bad_json'); }
     const pages = validate(j);
-    if (!pages) return { ...HELD };
+    if (!pages) return held('schema_invalid');
     let osBuild = null;
     try { osBuild = await (deps.osBuild ?? defaultOsBuild)(); } catch { osBuild = null; }
     const text = pages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\f');
+    STATS.lastSuccessAt = new Date().toISOString();
+    STATS.consecutiveFailures = 0;
     return { ok: true, engine: 'vision', text, pages, osBuild };
-  } catch {
-    return { ...HELD };
+  } catch (e) {
+    return held(e?.code === 'ETIMEDOUT' ? 'timeout' : e?.code === 'ENOENT' ? 'spawn_enoent' : e?.name === 'AbortError' ? 'aborted' : 'spawn_error');
   }
 }
 
 /**
- * Health per the Telemetry & Health Standard: ok only when this OS build is the one the benchmark ran on; a missing
- * benchmark build is never healthy.
+ * Health per the Telemetry & Health Standard. Missing is never healthy:
+ *   unavailable — the CLI is unset, missing or not executable (every document would be HELD);
+ *   stale       — runs have failed since the last success (or none ever succeeded), with a cause code;
+ *   degraded    — this OS build is not the one the benchmark ran on (or none is recorded);
+ *   ok          — otherwise.
  */
-export function localOcrHealth({ osBuild, benchmarkOsBuild } = {}) {
+export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.env.PII_VISION_OCR_CLI } = {}) {
   const checks = [];
+  let status = 'ok';
+  if (!cliPath) checks.push({ id: 'cli_unset', ok: false });
+  else if (!fs.existsSync(cliPath)) checks.push({ id: 'cli_missing', ok: false });
+  else {
+    try { fs.accessSync(cliPath, fs.constants.X_OK); if (!fs.statSync(cliPath).isFile()) throw new Error('not a file'); } catch { checks.push({ id: 'cli_not_executable', ok: false }); }
+  }
+  if (checks.length) status = 'unavailable';
+  if (STATS.consecutiveFailures > 0) {
+    checks.push({ id: 'failing_since_last_success', ok: false });
+    if (status === 'ok') status = 'stale';
+  }
   if (!benchmarkOsBuild) checks.push({ id: 'never_benchmarked', ok: false });
   else if (osBuild !== benchmarkOsBuild) checks.push({ id: 'os_build_changed', ok: false });
-  return { module: 'local-ocr', status: checks.length ? 'degraded' : 'ok', checks, os_build: osBuild ?? null };
+  if (status === 'ok' && checks.length) status = 'degraded';
+  return {
+    module: 'local-ocr', status, checks, os_build: osBuild ?? null,
+    last_success_at: STATS.lastSuccessAt, last_failure: STATS.lastFailure, consecutive_failures: STATS.consecutiveFailures,
+  };
 }

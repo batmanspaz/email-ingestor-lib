@@ -1,8 +1,8 @@
 /**
  * local-paths.js — drop / release folders for the local-first PII pipeline must be LOCAL (#2945 plan §11, L3.5).
  *
- * A folder inside iCloud Drive (~/Library/Mobile Documents) or a File Provider mount (~/Library/CloudStorage: Google
- * Drive, Dropbox, OneDrive, ...) syncs its contents off the machine, which would defeat local-only processing. The
+ * A folder inside iCloud Drive (~/Library/Mobile Documents), a File Provider mount (~/Library/CloudStorage), iCloud
+ * Desktop & Documents, a legacy sync-client folder or a network/removable volume can leave the machine, which would defeat local-only processing. The
  * check runs on the REALPATH, so a symlink into one of those trees is refused too. Errors never carry a path (they
  * reach logs). A missing folder is refused, never created.
  */
@@ -10,7 +10,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const CLOUD_ROOTS = [['Library', 'Mobile Documents'], ['Library', 'CloudStorage']];
+// Home-relative roots that sync off the machine: iCloud Drive, File Provider mounts, iCloud "Desktop & Documents"
+// (on by default on many Macs, and on on pc-server), and the legacy sync-client folders.
+const CLOUD_ROOTS = [['Library', 'Mobile Documents'], ['Library', 'CloudStorage'], ['Desktop'], ['Documents'],
+  ['Dropbox'], ['Google Drive'], ['My Drive'], ['OneDrive'], ['Box'], ['Box Sync'], ['iCloud Drive'], ['Creative Cloud Files'], ['pCloud Drive']];
+// Absolute roots: network and removable volumes.
+const ABS_ROOTS = ['/Volumes', '/Network'];
 
 function fail(code, message) {
   const e = new Error(message);
@@ -20,11 +25,13 @@ function fail(code, message) {
 
 /**
  * @param {string} dir
- * @param {{home?: string}} [o] home directory to resolve the cloud roots against (default: os.homedir())
+ * @param {{home?: string, allowedBases?: string[]}} [o] home directory to resolve the cloud roots against (default:
+ *   os.homedir()); allowedBases, when given, is an ALLOWLIST: the folder's realpath must sit inside one of them
+ *   (the denylist still applies). Callers that know their folder should pass it — a denylist can never be complete.
  * @returns {string} the folder's realpath
- * @throws {Error} code E_DIR_MISSING | E_NOT_A_DIR | E_CLOUD_SYNCED_DIR
+ * @throws {Error} code E_DIR_MISSING | E_NOT_A_DIR | E_CLOUD_SYNCED_DIR | E_NOT_ALLOWED_DIR
  */
-export function assertLocalOnlyDir(dir, { home = os.homedir() } = {}) {
+export function assertLocalOnlyDir(dir, { home = os.homedir(), allowedBases } = {}) {
   let real;
   try {
     real = fs.realpathSync(String(dir ?? ''));
@@ -35,6 +42,10 @@ export function assertLocalOnlyDir(dir, { home = os.homedir() } = {}) {
   let realHome;
   try { realHome = fs.realpathSync(home); } catch { realHome = path.resolve(home); }
   const lower = real.toLowerCase(); // APFS is case-insensitive by default
+  const under = (root) => { const r = root.toLowerCase(); return lower === r || lower.startsWith(r.endsWith(path.sep) ? r : r + path.sep); };
+  for (const root of ABS_ROOTS) {
+    if (under(root)) throw fail('E_CLOUD_SYNCED_DIR', 'folder is on a network or removable volume; choose a local-only folder');
+  }
   for (const parts of CLOUD_ROOTS) {
     for (const base of new Set([realHome, path.resolve(home)])) {
       const root = path.join(base, ...parts).toLowerCase();
@@ -42,6 +53,10 @@ export function assertLocalOnlyDir(dir, { home = os.homedir() } = {}) {
         throw fail('E_CLOUD_SYNCED_DIR', 'folder syncs to a cloud service; choose a local-only folder');
       }
     }
+  }
+  if (allowedBases !== undefined) {
+    const ok = (allowedBases ?? []).some((b) => { let rb; try { rb = fs.realpathSync(b); } catch { return false; } return under(rb); });
+    if (!ok) throw fail('E_NOT_ALLOWED_DIR', 'folder is outside the allowed local folders');
   }
   return real;
 }
