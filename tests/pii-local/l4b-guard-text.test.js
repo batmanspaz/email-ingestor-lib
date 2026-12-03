@@ -1,12 +1,13 @@
 // #2945 L4b items 1+2 (RED first at 4117ac3, now GREEN) (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b; canonical plan §3 Hook 1).
 //
 // 1. Guard: under enforce (env PII_LOCAL_OCR resolves to enforce, or opts.piiMode === 'enforce'), ocrImagePdf/ocrImage
-//    throw E_PII_NOT_CLEARED unless opts.piiCleared is a token minted by ocrLocalFirst (a module-private WeakSet:
-//    a string, `true`, a plain object or a JSON round-trip cannot forge one). With the mode off or unset, the SDK
-//    request is byte-identical to today's (pinned sha256 of the SDK call args, computed on 73d5dc9 before any change).
+//    throw E_PII_NOT_CLEARED; nothing unlocks them (Tier 2 r1 removed the clearance token: it could only ever mean
+//    pixels leaving under enforce). A shadow seam whose call has the guard active takes the enforce path instead. With
+//    the mode off or unset, the SDK request is byte-identical to today's (pinned sha256 of the SDK call args, computed
+//    on 73d5dc9 before any change).
 // 2. extractFromRedactedText({text, docClass}, {costTracker, log}): Haiku TEXT-only through the models.js alias. It runs
 //    the lib verifier on `text` first and throws on any residual; its SDK payload carries no buffer, base64, filename
-//    or path. Same extraction-result v1 shape.
+//    or path. Same extraction-result v1 shape; a reply with no parseable JSON is failure api_error 'unparseable_response'.
 // Synthetic values only. No network: the SDK is mocked.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';

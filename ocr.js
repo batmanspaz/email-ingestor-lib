@@ -19,7 +19,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveModelAlias } from './models.js';
-import { CLOUD_TEXT_CLASSES, consumePiiClearance, piiGuardActive } from './ocr-local-first.js';
+import { CLOUD_TEXT_CLASSES, piiGuardActive } from './ocr-local-first.js';
 import { verifyRedactedText } from './pii-local-verify.js';
 
 // #2536 (Rule 12): resolved through the lib's alias mirror (models.js), never a
@@ -463,14 +463,13 @@ function success({ rawText, structured, parsed, usage, cost, pagesStart = 1, pag
 }
 
 // ── Hook 1 guard (#2945 L4b.1) ──────────────────────────────────────────────────────────────────────
-// Under enforce (process PII_LOCAL_OCR resolving to enforce, or opts.piiMode 'enforce'), no image or PDF bytes leave
-// this machine unless the call carries a single-use token minted by ocrLocalFirst (ocr-local-first.js). With the mode
-// off or unset this is a no-op and the request is byte-identical to before (tests/pii-local/l4b-guard-text.test.js).
-// The error names no file and no path.
+// While the guard is active (process PII_LOCAL_OCR resolving to enforce, unknown values included, or opts.piiMode
+// 'enforce'), no image or PDF bytes leave this machine: every call throws, and there is no token or flag that unlocks
+// it (the enforce path sends redacted TEXT only, via extractFromRedactedText). With the mode off or unset this is a
+// no-op and the request is byte-identical to before (tests/pii-local/l4b-guard-text.test.js). The error names no file.
 function assertPiiCleared(opts) {
   if (!piiGuardActive(opts)) return;
-  if (consumePiiClearance(opts?.piiCleared)) return;
-  const e = new Error('PII guard: image OCR refused under enforce without a piiCleared token (#2945)');
+  const e = new Error('PII guard: image OCR refused while PII_LOCAL_OCR is enforce (#2945)');
   e.code = 'E_PII_NOT_CLEARED';
   throw e;
 }
@@ -729,6 +728,9 @@ export async function extractFromRedactedText({ text, docClass } = {}, opts = {}
     const out = response.content?.[0]?.text || '';
     const truncated = response.stop_reason === 'max_tokens';
     const { rawText, structured, parsed } = parseOcrResponse(out, `redacted-text (${docClass})`, log, { truncated, knownText: text });
+    // the call exists only for the structured fields (rawText is the caller's own text): no parseable JSON (an empty
+    // reply, a refusal, prose, a reply cut at max_tokens) is a failed extraction, never ok with nothing extracted
+    if (!parsed) return fail('api_error', 'unparseable_response');
     return success({ rawText, structured, parsed, usage, cost, pagesStart: 1, pagesExtracted: null, pagesTotal: null, truncated });
   } catch (err) {
     log.error('Redacted-text extraction failed', { error: safeDetail(err?.message) });
