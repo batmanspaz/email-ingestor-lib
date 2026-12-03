@@ -183,6 +183,8 @@ describe('GmailClient#createDraft', () => {
   beforeEach(() => {
     client = new GmailClient(BASE_CONFIG);
     mockDraftsCreate.mockReset();
+    // #3407: a writable client checks its token's mailbox (getProfile) before the first write.
+    mockGetProfile.mockResolvedValue({ data: { emailAddress: 'paul@example.com', historyId: '1' } });
   });
 
   function decode(raw) {
@@ -287,6 +289,8 @@ describe('GmailClient#sendEmail', () => {
   beforeEach(() => {
     client = new GmailClient(BASE_CONFIG);
     mockSend.mockReset();
+    // #3407: a writable client checks its token's mailbox (getProfile) before the first write.
+    mockGetProfile.mockResolvedValue({ data: { emailAddress: 'paul@example.com', historyId: '1' } });
   });
 
   function decode(raw) {

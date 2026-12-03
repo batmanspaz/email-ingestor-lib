@@ -63,7 +63,7 @@ vi.mock('googleapis', () => {
   };
   const users = {
     context: { ok: true },
-    getProfile() { apiCalls.push('users.getProfile'); return Promise.resolve({ data: { historyId: '1' } }); },
+    getProfile() { apiCalls.push('users.getProfile'); return Promise.resolve({ data: { historyId: '1', emailAddress: 'someone@example.com' } }); },
     watch() { apiCalls.push('users.watch'); return Promise.resolve({}); },
     stop() { apiCalls.push('users.stop'); return Promise.resolve({}); },
     messages: Object.assign(
@@ -199,7 +199,8 @@ describe('default client is unchanged', () => {
     await c.markRead('m1');
     await c.trash('m1');
     await c.addLabels('m1', ['L']);
-    expect(apiCalls).toEqual(['users.messages.modify', 'users.messages.trash', 'users.messages.modify']);
+    // #3407: the first write is preceded by ONE identity check (getProfile) of the token's mailbox.
+    expect(apiCalls).toEqual(['users.getProfile', 'users.messages.modify', 'users.messages.trash', 'users.messages.modify']);
   });
 });
 
