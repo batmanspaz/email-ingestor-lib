@@ -64,7 +64,11 @@ function nines(groups) {
     if (k > 0 && !groups[0]?.startsWith('*'.repeat(k))) break;
     // a lead trim into a mask run ('****-45-6789*') is emphasis only when the same number of stars closes the value
     const intoMask = k > 0 && !/^[\dX]/i.test(groups[0].slice(k));
-    const gs = [groups[0]?.slice(k) ?? '', ...groups.slice(1)];
+    let gs = [groups[0]?.slice(k) ?? '', ...groups.slice(1)];
+    // a lead trim that empties the first group trimmed a lone marker ('SSN * 123-45-6789', lib#129 r3): drop it, so the
+    // value's own 3-2-4 shape is what is checked (into-mask rules still apply: it never sums past a mask)
+    if (k > 0 && gs[0] === '') gs = gs.slice(1);
+    if (!gs.length) continue;
     if (gs[0].length >= 9) {
       if (!intoMask || gs[0].length === 9 || (gs[0].length === 9 + k && gs[0].endsWith('*'.repeat(k)))) out.push(gs[0].slice(0, 9));
       continue;
