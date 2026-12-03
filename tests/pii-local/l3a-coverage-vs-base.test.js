@@ -40,6 +40,10 @@ export const REPROS = [
   'Account 4111-1111-987-65-4329',
   'Routing 021000021-987-65-4321',
   'Account 000123456789-987-65-4321-5',
+  // r3: a whole-value claim must not stop 3f (the address) that base reached after the card claim
+  'Mailing address\nAccount Number   Routing Number\n4111111111117-987-65- 4321 Main St   021000021\n',
+  'Ship to:\nAccount   DOB\n4111111111117-987-65- 4321 Oak Ave   01/02/1980\n',
+  'Routing Number - 021000021-987-65-4321\nRouting Number\nAccount - ',
   // the original follow-up 2 row
   'SSN   DOB\n987-65-4321   01/02/1980\n4155550100   2026-11-02\n',
 ];
@@ -78,19 +82,25 @@ describe('#3544 coverage: head masks every character base masked', () => {
     // The r2 leak class: a labelled value whose dash-glued SSN-shaped tail is also part of a Luhn-valid card run.
     // Random atom mixes almost never hit a Luhn-valid join, so this builds them on purpose.
     let seed = 77;
-    const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    // mulberry32: the 31-bit LCG above correlates successive picks, so some structure combinations never occur
+    const r = () => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
     const pick = (a) => a[Math.floor(r() * a.length)];
     const dig = (n) => Array.from({ length: n }, () => Math.floor(r() * 10)).join('');
     const luhnOk = (d) => { let sum = 0; for (let k = 0; k < d.length; k++) { let n = +d[d.length - 1 - k]; if (k % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; } return sum % 10 === 0; };
-    const labels = ['Member ID ', 'Account ', 'Acct # ', 'Routing ', 'Routing Number ', 'MRN ', 'SSN ', 'DOB ', '', 'Routing Number   Account Number\n021000021   ', 'SSN   Account\n987654321   '];
-    const prefixes = ['', 'ABCDEFGHIJ', 'AB', '4111-1111-', '4111-', '1234-', '021000021-', '000123456789-', '41111111-', '601100099-'];
-    const suffixes = ['', '-5', '-55', '-1234', ' 2026', '\n', '-\n5', ' 1111', '  1111', '\t1111', ' x'];
+    const labels = ['Member ID ', 'Account ', 'Acct # ', 'Routing ', 'Routing Number ', 'MRN ', 'SSN ', 'DOB ', '', 'Routing Number   Account Number\n021000021   ', 'SSN   Account\n987654321   ', 'Account Number   Routing Number\n', 'Account   DOB\n'];
+    const prefixes = ['', 'ABCDEFGHIJ', 'AB', '4111-1111-', '4111-', '1234-', '021000021-', '000123456789-', '41111111-', '601100099-', '411111111111-', '4111111111-', '60110009901-', '4111111111111-', '6011000990139-', '4111-1111-1111-'];
+    const suffixes = ['', '-5', '-55', '-1234', ' 2026', '\n', '-\n5', ' 1111', '  1111', '\t1111', ' x', ' Main St', ' Oak Ave   021000021', ' Elm Rd   01/02/1980'];
     const fails = [];
     for (let i = 0; i < 20000; i++) {
       const pre = pick(prefixes);
       const suf = pick(suffixes);
-      let tail = `${dig(3)}-${dig(2)}-${dig(4)}`;
-      if (r() < 0.6) { // make prefix digits + tail (+ suffix digits) Luhn-valid by fixing the last tail digit
+      let tail = `${dig(3)}${pick(['-', '-', ' - ', '-\n'])}${dig(2)}${pick(['-', '-', '- '])}${dig(4)}`;
+      if (r() < 0.3) { // or: make prefix digits + the tail's first 5 digits a Luhn-valid card (r3: '4111111111117-987-65- 4321')
+        const g = tail.match(/^(\d{3})(\D+)(\d{2})(.*)$/s);
+        for (let c = 0; g && c < 10; c++) {
+          if (luhnOk(pre.replace(/\D/g, '') + g[1] + g[3].slice(0, 1) + c)) { tail = `${g[1]}${g[2]}${g[3].slice(0, 1)}${c}${g[4]}`; break; }
+        }
+      } else if (r() < 0.6) { // make prefix digits + tail (+ suffix digits) Luhn-valid by fixing the last tail digit
         const sufD = suf.replace(/\D/g, '');
         for (let c = 0; c < 10; c++) {
           const t = tail.slice(0, -1) + c;
@@ -98,7 +108,8 @@ describe('#3544 coverage: head masks every character base masked', () => {
         }
       }
       const lead = pick(['', '', '4111 ', '4111-', '1234  ']);
-      const t = `${pick(labels)}${lead}${pre}${pre.endsWith('-') || !pre ? '' : '-'}${tail}${suf}`;
+      const above = pick(['', '', 'Mailing address\n', 'Ship to:\n', 'Bill to: Pat Example\n', 'Home address\n']);
+      const t = `${above}${pick(labels)}${lead}${pre}${pre.endsWith('-') || !pre ? '' : '-'}${tail}${suf}`;
       if (lost(t).length && fails.length < 5) fails.push(t);
     }
     expect(fails).toEqual([]);
