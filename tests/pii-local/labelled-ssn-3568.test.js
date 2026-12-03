@@ -7,6 +7,8 @@ import { countLabelledSsn } from '../../pii-labelled-ssn.js';
 import {
   LABELLED_LEAKS, CLEAN, R3_F1, R3_F2, R3_F3,
   L129_F1_SSN_AFTER_DATE, L129_F2_DOTTED_LABELS, I418_F1_VALUE_EMPHASIS, I418_F2_LAST4_CLEAN, comboLeaks, comboClean,
+  L129R2_F1_LABEL_LINE_BREAK, L129R2_F2_DATE_THEN_PUNCT, L129R2_F3_TAXPAYER_ID_EIN_CLEAN, L129R2_F4_MASK_AND_BOLD_DATE_CLEAN,
+  comboLeaksR2, comboCleanR2,
 } from './support/labelled-ssn-corpus-3568.mjs';
 import { SSN_LABEL_ALTERNATION } from '../../pii-rules.js';
 
@@ -55,6 +57,29 @@ describe('combinatorial corpus: labels x decorations x separators x masks x emph
   it('every clean combination stays at 0 (failures listed)', () => {
     const all = comboClean();
     expect(all.length).toBeGreaterThan(3_000);
+    const flagged = all.filter((t) => countLabelledSsn(t) !== 0);
+    expect(flagged.slice(0, 25), `${flagged.length} of ${all.length} flagged`).toEqual([]);
+  });
+});
+
+describe('lib#129 Tier 2 round 2', () => {
+  it.each(L129R2_F1_LABEL_LINE_BREAK)('F1 a line break between label words: %j', (t) => expect(countLabelledSsn(t)).toBeGreaterThan(0));
+  it.each(L129R2_F2_DATE_THEN_PUNCT)('F2 date (+ hour) then , : ; or a short word: %j', (t) => expect(countLabelledSsn(t)).toBeGreaterThan(0));
+  it.each(L129R2_F3_TAXPAYER_ID_EIN_CLEAN)('F3 EIN after a taxpayer-id label stays 0: %j', (t) => expect(countLabelledSsn(t)).toBe(0));
+  it.each(L129R2_F4_MASK_AND_BOLD_DATE_CLEAN)('F4 mask run / bold date stays 0: %j', (t) => expect(countLabelledSsn(t)).toBe(0));
+  it('pii-rules (detectPii) catches the F1 line-break labels too', async () => {
+    const { detectPii } = await import('../../pii-rules.js');
+    const missed = L129R2_F1_LABEL_LINE_BREAK.filter((t) => !detectPii(t).some((f) => f.kind === 'ssn' || f.kind === 'itin'));
+    expect(missed).toEqual([]);
+  });
+  it('every round-2 leak combination counts (failures listed)', () => {
+    const all = comboLeaksR2();
+    expect(all.length).toBeGreaterThan(20_000);
+    const missed = all.filter((t) => countLabelledSsn(t) === 0);
+    expect(missed.slice(0, 25), `${missed.length} of ${all.length} missed`).toEqual([]);
+  });
+  it('every round-2 clean combination stays 0 (failures listed)', () => {
+    const all = comboCleanR2();
     const flagged = all.filter((t) => countLabelledSsn(t) !== 0);
     expect(flagged.slice(0, 25), `${flagged.length} of ${all.length} flagged`).toEqual([]);
   });
