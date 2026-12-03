@@ -45,9 +45,15 @@ export function piiLocalOcrMode(env = {}) {
 }
 
 // ── post-filter ─────────────────────────────────────────────────────────────────────────────────────
-const MASKED_FORM = /^(?:[*X•#]{2,}[- ]?)+\d{0,4}$|^X{3}-X{2}-\d{4}$|^X{4}-X{4}-X{4}-\d{4}$/;
+// linear: a run of mask characters (with spaces/dashes) and at most a last 4
+const MASKED_FORM = /^[*X•#][*X•# -]*\d{0,4}$/;
+const MASK_TOKEN = /\[REDACTED-[A-Z-]*\]/g;
 const PERSON_LABEL = /(?:ship(?:ped)?|bill(?:ed)?|deliver(?:ed|y)?|sold|mail)\s+to\b|\b(?:patient|customer|recipient|member|home)\s*(?:name|address)?\s*:|\battn\b|\bname\s*:/i;
-const CITY_STATE_ZIP = /^[A-Za-z .'-]+,?\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?\s*$/;
+const BUSINESS = /(?<![A-Za-z])(?:llc|inc|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])|#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/i;
+const STATE_ZIP = /^(?:[A-Za-z .'-]+,?\s+)?[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
+const MAX_SPAN = 512;
+const MAX_SPANS = 2000;
+const KINDS = new Set(Object.keys(COUNT_KEY_OF));
 
 function lineBounds(text, at) {
   const s = text.lastIndexOf('\n', at - 1) + 1;
@@ -61,6 +67,16 @@ function nonEmptyLineIndex(text, at) {
   for (const line of text.slice(0, lineBounds(text, at).s).split('\n')) if (line.trim()) n += 1;
   return n;
 }
+/** Split [start,end) into the parts between mask tokens, trimmed. */
+function partsOutsideMasks(t, start, end) {
+  const out = [];
+  let a = start;
+  const v = t.slice(start, end);
+  for (const m of v.matchAll(MASK_TOKEN)) { out.push([a, start + m.index]); a = start + m.index + m[0].length; }
+  out.push([a, end]);
+  return out.map(([x, y]) => { while (x < y && /\s/.test(t[x])) x += 1; while (y > x && /\s/.test(t[y - 1])) y -= 1; return [x, y]; })
+    .filter(([x, y]) => y > x);
+}
 
 /**
  * The model may only ADD masks, and only on the right things.
@@ -70,34 +86,51 @@ function nonEmptyLineIndex(text, at) {
 export function postFilterSpans(text, spans) {
   const t = String(text ?? '');
   const out = [];
-  for (const sp of spans ?? []) {
+  for (const sp of (spans ?? []).slice(0, MAX_SPANS)) {
     if (!sp || !Number.isInteger(sp.start) || !Number.isInteger(sp.end) || sp.start < 0 || sp.end > t.length || sp.end <= sp.start) continue;
-    let { start, end } = sp;
-    const value = t.slice(start, end);
-    // already masked: a mask token, a star/X run with at most a last 4
-    if (value.includes('[REDACTED-') || MASKED_FORM.test(value.trim())) continue;
-    const { s: ls } = lineBounds(t, start);
-    const before = t.slice(ls, start);
-    // never an EIN, an NPI or this year's AGI, whatever kind the model calls it
-    if (/^\d{2}-\d{7}$/.test(value.trim())) continue;
-    if (/(?:\bF?EIN|\bNPI|\bTIN)\b[^\n]{0,24}$/i.test(before) && !/ssn|social/i.test(before)) continue;
-    if (/adjusted\s+gross\s+income/i.test(before) && !/prior|last\s*year|\bpy\b/i.test(before)) continue;
-    if (sp.kind === 'address') {
-      // the street line only: stop at the end of the line or the first comma
-      const nl = value.indexOf('\n');
-      if (nl >= 0) end = start + nl;
-      const comma = t.slice(start, end).indexOf(',');
-      if (comma >= 0) end = start + comma;
-      while (end > start && /\s/.test(t[end - 1])) end -= 1;
-      while (start < end && /\s/.test(t[start])) start += 1;
-      const street = t.slice(start, end);
-      if (!/\d/.test(street) || CITY_STATE_ZIP.test(street)) continue; // a name, a city/state/ZIP: not a street line
-      // the business header (first two non-empty lines) stays, unless a person label precedes it
-      if (nonEmptyLineIndex(t, start) < 2 && !PERSON_LABEL.test(t.slice(0, start))) continue;
-    }
-    out.push(start === sp.start && end === sp.end ? sp : { ...sp, start, end });
+    if (sp.end - sp.start > MAX_SPAN) { out.push(sp); continue; } // too long to reason about: keep it (masks more, never less)
+    for (const [ps, pe] of partsOutsideMasks(t, sp.start, sp.end)) filterPart(t, sp, ps, pe, out);
   }
   return out;
+}
+
+function filterPart(t, sp, start, end, out) {
+  const value = t.slice(start, end);
+  if (MASKED_FORM.test(value)) return; // already masked: a star/X run with at most a last 4
+  const { s: ls } = lineBounds(t, start);
+  const before = t.slice(ls, start);
+  // keep-list, for the labelled value ITSELF only: an EIN after its label, an NPI after its label, this year's AGI
+  if (/^\d{2}-\d{7}$/.test(value) && /(?:\bF?EIN|\bTIN|tax\s*id|employer\s+id\w*)\b[\s#:.no]*$/i.test(before)) return;
+  if (/^\d{10}$/.test(value) && /\bNPI\b[\s#:.]*$/i.test(before)) return;
+  if (/^\d{1,3}(?:,\d{3})+$|^\d+$/.test(value) && /adjusted\s+gross\s+income[^\n]{0,24}$/i.test(before) && !/prior|last\s*year|\bpy\b/i.test(before)) return;
+  if (sp.kind !== 'address') { out.push(start === sp.start && end === sp.end ? sp : { ...sp, start, end }); return; }
+  // Address: every line / comma part that holds a number and is not a city, state or ZIP is a street part.
+  let a = start;
+  const parts = [];
+  for (let k = start; k <= end; k++) {
+    if (k === end || t[k] === '\n' || t[k] === ',') { parts.push([a, k]); a = k + 1; }
+  }
+  for (let [x, y] of parts) {
+    while (x < y && /\s/.test(t[x])) x += 1;
+    while (y > x && /\s/.test(t[y - 1])) y -= 1;
+    const part = t.slice(x, y);
+    if (!part || !/\d/.test(part) || STATE_ZIP.test(part)) continue;
+    // the business's own header (first two non-empty lines with business evidence above or on them) stays
+    const li = nonEmptyLineIndex(t, x);
+    if (li < 2 && !PERSON_LABEL.test(t.slice(0, x))) {
+      const upto = t.slice(0, lineBounds(t, x).e);
+      if (BUSINESS.test(upto.slice(0, x - 0).replace(part, ''))) continue;
+    }
+    out.push({ ...sp, start: x, end: y });
+  }
+}
+
+/** Mask for a model span: last 4 only when the value has the full shape of its kind. */
+function modelMask(kind, value) {
+  const d = value.replace(/\D/g, '');
+  if (kind === 'ssn' || kind === 'itin') return d.length === 9 ? maskFor(kind, value) : 'XXX-XX-XXXX';
+  if (kind === 'card') return d.length >= 13 && d.length <= 19 ? maskFor(kind, value) : 'XXXX-XXXX-XXXX-XXXX';
+  return maskFor(kind, value);
 }
 
 /** Apply spans right-to-left, merging overlaps (the earlier/wider span wins). */
@@ -110,19 +143,24 @@ function applySpans(text, spans) {
     kept.push({ ...s });
   }
   let out = text;
-  for (const s of kept.reverse()) out = out.slice(0, s.start) + maskFor(s.kind, out.slice(s.start, s.end)) + out.slice(s.end);
+  for (const s of [...kept].reverse()) out = out.slice(0, s.start) + modelMask(s.kind, out.slice(s.start, s.end)) + out.slice(s.end);
   return { text: out, applied: kept };
 }
 
 const held = (reason) => ({ ok: false, held: true, reason: PIPELINE_HELD_REASONS.includes(reason) ? reason : 'verify_residual' });
 const TIMEOUT = Symbol('timeout');
-function withTimeout(promise, ms) {
+function withTimeout(promise, ms, onTimeout) {
   let timer;
   return Promise.race([
     Promise.resolve(promise).finally(() => clearTimeout(timer)),
-    new Promise((resolve) => { timer = setTimeout(() => resolve(TIMEOUT), Math.max(0, ms)); }),
+    new Promise((resolve) => { timer = setTimeout(() => { onTimeout?.(); resolve(TIMEOUT); }, Math.max(0, ms)); }),
   ]);
 }
+
+// A document the model calls a receipt/invoice but whose rules found medical / ID / passport / PIN values, or
+// that carries the marks of a statement, tax form or medical record, is not cloud-bound: the class may be injected.
+const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|\b1099\b|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|\bpassport\b|driver'?s?\s+licen[cs]e/i;
+const VETO_COUNTS = ['medical', 'id', 'passport', 'pin']; // an SSN masked on a receipt is the contract's own case (R8.5)
 
 export function createLocalPipeline({ localOcr, rules, model, verify, limits = {}, ...rest } = {}) {
   const { docMs, pageMs } = { ...PIPELINE_LIMITS, ...limits };
@@ -131,26 +169,34 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
 
   return async function runLocalPipeline(buffer, { kind = 'pdf' } = {}) {
     const t0 = Date.now();
+    const left = () => docMs - (Date.now() - t0);
     try {
-      const ocr = await localOcr(buffer, { kind });
-      if (!ocr || ocr.ok !== true || typeof ocr.text !== 'string') return held(ocr?.reason === 'vision_unavailable' ? 'vision_unavailable' : 'vision_unavailable');
+      const ocr = await withTimeout(Promise.resolve().then(() => localOcr(buffer, { kind })), left());
+      if (ocr === TIMEOUT || !ocr || ocr.ok !== true || typeof ocr.text !== 'string') return held('vision_unavailable');
       const ruled = rules(ocr.text) ?? {};
       const ruleText = typeof ruled.text === 'string' ? ruled.text : null;
       if (ruleText === null) return held('verify_residual');
       if (!model || typeof model.detect !== 'function') return held('local_model_timeout');
 
       const pages = Math.max(1, Array.isArray(ocr.pages) ? ocr.pages.length : 1);
-      const budget = Math.min(docMs - (Date.now() - t0), pageMs * pages);
+      const budget = Math.min(left(), pageMs * pages);
       if (budget <= 0) return held('local_model_timeout');
-      const m = await withTimeout(Promise.resolve().then(() => model.detect(ruleText)), budget);
+      const ac = new AbortController();
+      const m = await withTimeout(Promise.resolve().then(() => model.detect(ruleText, { signal: ac.signal })), budget, () => ac.abort());
       if (m === TIMEOUT) return held('local_model_timeout');
       if (!m || m.ok !== true) {
         return held(m?.reason === 'local_model_invalid' ? 'local_model_invalid' : 'local_model_timeout');
       }
-      if (!Array.isArray(m.spans)) return held('local_model_invalid');
+      if (!Array.isArray(m.spans) || m.spans.length > MAX_SPANS || m.spans.some((x) => !x || !KINDS.has(x.kind))) return held('local_model_invalid');
 
-      const route = routeForClass(m);
+      let route = routeForClass(m);
       if (route === 'held') return held(heldReasonForClass(m));
+      const counts = Object.fromEntries(COUNT_KEYS.map((k) => [k, Number(ruled.counts?.[k]) || 0]));
+      if (route === 'cloud_text' && (VETO_COUNTS.some((k) => counts[k] > 0) || LOCAL_ONLY_MARKERS.test(ocr.text))) {
+        return held('class_unknown'); // the model's class contradicts the document: never send it
+      }
+      // A value the model found but could not locate stays unmasked: never send that text anywhere.
+      if (route === 'cloud_text' && Number(m.unresolved) > 0) return held('verify_residual');
       // The Vision OCR is only proven on the macOS build it was benchmarked on; cloud-bound text needs that proof.
       if (route === 'cloud_text' && gateOsBuild && (benchmarkOsBuild == null || ocr.osBuild !== benchmarkOsBuild)) {
         return held('vision_unavailable');
@@ -158,19 +204,18 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
 
       const spans = postFilterSpans(ruleText, m.spans);
       const { text, applied } = applySpans(ruleText, spans);
-      const counts = Object.fromEntries(COUNT_KEYS.map((k) => [k, Number(ruled.counts?.[k]) || 0]));
       for (const s of applied) { const key = COUNT_KEY_OF[s.kind]; if (key) counts[key] += 1; }
 
       let v;
       try {
-        v = await verify({ buffer, redactedText: text, kind, docClass: m.docClass, streetLineCheck: route === 'cloud_text' });
+        v = await withTimeout(Promise.resolve().then(() => verify({ buffer, redactedText: text, kind, docClass: m.docClass, streetLineCheck: route === 'cloud_text' })), Math.max(left(), 0));
       } catch {
         return held('verify_residual'); // cannot prove clean
       }
-      if (!v || v.ok !== true) return held('verify_residual');
+      if (v === TIMEOUT || !v || v.ok !== true) return held('verify_residual');
       return {
         ok: true, text, docClass: m.docClass, confidence: m.confidence, verified: true, counts,
-        engine: ocr.engine, pages: ocr.pages, route,
+        engine: ocr.engine, pages: Array.from({ length: pages }, (_, k) => ({ page: Number(ocr.pages?.[k]?.page) || k + 1 })), route,
       };
     } catch {
       return held('verify_residual'); // an unexpected throw is held; its message (which may hold text) is dropped
@@ -182,19 +227,20 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
 export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText, env = process.env } = {}) {
   const mode = piiLocalOcrMode(env);
   if (mode === 'off') return { ocrImagePdf, ocrImage };
+  const heldOut = (reason) => ({
+    ok: false, failureReason: 'pii_held', heldReason: PIPELINE_HELD_REASONS.includes(reason) ? reason : 'verify_residual', rawText: null, structured: null,
+  });
 
   async function enforce(buffer, kind) {
     let r;
     try { r = await localPipeline(buffer, { kind }); } catch { r = null; }
-    if (!r || r.ok !== true || r.verified !== true || typeof r.text !== 'string') {
-      return { ok: false, failureReason: 'pii_held', heldReason: r?.reason ?? 'verify_residual', rawText: null, structured: null };
-    }
-    const route = r.route ?? routeForClass(r);
+    if (!r || r.ok !== true || r.verified !== true || typeof r.text !== 'string') return heldOut(r?.reason);
+    // never trust a route the pipeline reports: recompute it, and hold when they disagree
+    const route = routeForClass(r);
+    if (route === 'held') return heldOut(heldReasonForClass(r));
+    if (r.route !== undefined && r.route !== route) return heldOut('verify_residual');
     if (route === 'local_only') {
       return { ok: true, route, rawText: r.text, structured: null, docClass: r.docClass, counts: r.counts };
-    }
-    if (route !== 'cloud_text') {
-      return { ok: false, failureReason: 'pii_held', heldReason: heldReasonForClass(r), rawText: null, structured: null };
     }
     try {
       const out = await cloudText({ text: r.text, docClass: r.docClass });
@@ -205,10 +251,10 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
   }
 
   if (mode === 'shadow') {
+    // today's path is returned as soon as it is ready; the local pipeline runs beside it and is never awaited
     const shadow = (orig, kind) => async (buffer, ...args) => {
-      const res = await orig(buffer, ...args);
-      try { await localPipeline(buffer, { kind }); } catch { /* shadow never affects today's path */ }
-      return res;
+      try { Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}); } catch { /* never affects today's path */ }
+      return orig(buffer, ...args);
     };
     return { ocrImagePdf: shadow(ocrImagePdf, 'pdf'), ocrImage: shadow(ocrImage, 'image') };
   }
