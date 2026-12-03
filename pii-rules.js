@@ -141,6 +141,24 @@ const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)
  * the value is the FIRST match of `value` starting within `window` chars after the label (the first one only:
  * looking further is how values bleed into neighbouring fields). `accept(valueText)` returns a kind or null.
  */
+/**
+ * The SSN-class label, one source for both SSN detectors: this file's `ssn` rule and pii-labelled-ssn.js
+ * (countLabelledSsn). Case-insensitive; callers add their own boundaries. lib#129 r1: dotted / abbreviated / dashed
+ * forms (S.S.N., S-S-N, S.S. No., Soc. Sec. No., Soc-Sec-No, Social Sec. No.).
+ */
+export const SSN_LABEL_ALTERNATION = [
+  String.raw`social[ \t]+sec(?:urity|\.)?(?:[ \t-]*(?:numbers?|no\.?|#))?`,
+  String.raw`soc\.?[ \t-]*sec\.?(?:urity)?(?:[ \t-]*(?:no\.?|numbers?|#))?`,
+  String.raw`ssn[ \t]*\/[ \t]*itin`,
+  String.raw`s\.[ \t]?s\.[ \t]*(?:no\.?|numbers?|#)`,
+  String.raw`ss[ \t]*#`,
+  String.raw`s[.-]?s[.-]?n\.?`,
+  String.raw`ssns?`,
+  String.raw`itin`,
+  String.raw`tin`,
+  String.raw`taxpayer[ \t]+id(?:entification)?[ \t]+(?:number|no\.?)`,
+].join('|');
+
 const LABELLED = [
   {
     name: 'medical_id',
@@ -150,7 +168,7 @@ const LABELLED = [
   },
   {
     name: 'ssn',
-    label: /(?<![A-Za-z])(?:social[ \t]+security(?:[ \t]+(?:numbers?|no\.?|#))?|soc\.?[ \t]*sec\.?(?:urity)?(?:[ \t]*(?:no\.?|numbers?|#))?|ss[ \t]*#|ssn[ \t]*\/[ \t]*itin|ssns?|itin|tin|taxpayer[ \t]+id(?:entification)?[ \t]+(?:number|no\.?))(?![a-z])/gi,
+    label: new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])`, 'gi'),
     value: DIGIT_TOKEN,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
