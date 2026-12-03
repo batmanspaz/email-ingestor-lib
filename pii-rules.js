@@ -49,8 +49,8 @@ const FIXED_MASK = Object.freeze({
 const DASHES = new Set([0x2d, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe58, 0xfe63, 0xff0d, 0x00b7, 0x2043, 0x30fc, 0x02d7, 0x2027]);
 const APOSTROPHES = /[\u2018\u2019\u02bc\u2032\uff07]/;
 // Dropped: soft hyphen, zero-width chars, bidi controls, CGJ, Mongolian vowel separator, Arabic letter mark, and CR
-// (so CRLF behaves like LF).
-const DROP = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u034f\u180e\u061c\r]/;
+// (CR is handled in foldText: dropped before LF, otherwise a line break).
+const DROP = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u034f\u180e\u061c]/;
 const SPACEY = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/;
 
 function digitValue(ch) {
@@ -68,16 +68,18 @@ export function foldText(text) {
   const from = [];
   const to = [];
   let i = 0;
-  for (const ch of String(text)) {
+  const src = String(text);
+  for (const ch of src) {
     const start = i;
     i += ch.length;
     const cp = ch.codePointAt(0);
     let out;
-    if (DROP.test(ch)) out = '';
+    if (ch === '\r') out = src[i] === '\n' ? '' : '\n';
+    else if (DROP.test(ch)) out = '';
     else if (DASHES.has(cp)) out = '-';
     else if (APOSTROPHES.test(ch)) out = "'";
     else if (SPACEY.test(ch)) out = ' ';
-    else if (/\p{Nd}/u.test(ch)) out = digitValue(ch);
+    else if (/\p{Nd}/u.test(ch)) { const n = ch.normalize('NFKC'); out = /^[0-9]$/.test(n) ? n : digitValue(ch); } // NFKC first: math digits
     else {
       out = ch.normalize('NFKC');
       if (out.length === 1 && DASHES.has(out.codePointAt(0))) out = '-';
@@ -120,12 +122,14 @@ const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
   `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'gi', // any case, dash or space
 );
-const STREET_SUFFIX = 'St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Ln|Lane|Way|Dr|Drive|Ct|Court|Pl|Place|Pkwy|Parkway|Hwy|Highway|Ter|Terrace|Cir|Circle|Sq|Square|Trl|Trail|Loop|Row|Run|Pike';
-const UNIT = String.raw`(?:,?[ \t]+(?:Apt|Apartment|Unit|Suite|Ste|Fl|Floor|Rm|Room|Bldg)\.?[ \t]*#?[ \t]*[A-Za-z0-9-]+|[ \t]*#[ \t]*[A-Za-z0-9-]+)?`;
+const SUFFIX_WORDS = 'St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Ln|Lane|Way|Dr|Drive|Ct|Court|Pl|Place|Pkwy|Parkway|Hwy|Highway|Ter|Terrace|Cir|Circle|Sq|Square|Trl|Trail|Loop|Row|Run|Pike';
+// Title Case or UPPER CASE only (no 'i' flag): lowercase prose ('2 items are on the way') is not a street line.
+const STREET_SUFFIX = [...SUFFIX_WORDS.split('|'), ...SUFFIX_WORDS.toUpperCase().split('|')].join('|');
+const UNIT = String.raw`(?:,?[ \t]+(?:Apt|Apartment|Unit|Suite|Ste|Fl|Floor|Rm|Room|Bldg|APT|UNIT|SUITE|STE|FL|RM|BLDG)\.?[ \t]*#?[ \t]*[A-Za-z0-9-]+|[ \t]*#[ \t]*[A-Za-z0-9-]+)?`;
 const DIRECTIONAL = String.raw`(?:[ \t]+(?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\b\.?)?`;
 // Greedy word chain (up to 6 words) so '1600 St Charles Ave' takes the LAST suffix; house numbers may be '45-12'.
 export const STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'-]+[ \t]+){0,6}(?:${STREET_SUFFIX})\b\.?${DIRECTIONAL}${UNIT}`;
-const STREET_RE = new RegExp(STREET_RE_SOURCE, 'gi');
+const STREET_RE = new RegExp(STREET_RE_SOURCE, 'g');
 
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
 
@@ -277,7 +281,8 @@ export function detectPii(text, opts = {}) {
   // is dropped; for SSNs a 9-digit prefix wins over a longer join ('123-45-6789 2024'); otherwise the longest
   // whitespace-bounded prefix the spec accepts.
   const acceptValue = (spec, v) => {
-    let text = v.text;
+    // Cap the value at 48 chars (cut at a space): a label followed by a huge digit run must stay linear.
+    let text = v.text.length > 48 ? v.text.slice(0, 48).replace(/[ \t-]+\d*$/, '') : v.text;
     if (/^[\/.]\d/.test(s.slice(v.end, v.end + 2))) text = text.replace(/[ \t]+\d+$/, '');
     const cands = [text];
     for (const m of text.matchAll(/[ \t]+/g)) cands.push(text.slice(0, m.index));
@@ -309,17 +314,41 @@ export function detectPii(text, opts = {}) {
       const nl = s.indexOf('\n', lineStart);
       const lineEnd = nl < 0 ? s.length : nl;
       const line = s.slice(lineStart, lineEnd);
-      if (nl >= 0 && !/\d/.test(line) && line.trim().split(/\s+/).length >= 2) {
-        const nextEnd = s.indexOf('\n', nl + 1) < 0 ? s.length : s.indexOf('\n', nl + 1);
-        const toks = [...s.slice(nl + 1, nextEnd).matchAll(/\S+/g)].map((m) => ({ a: nl + 1 + m.index, col: m.index, len: m[0].length }));
+      // A header line is ONLY labels (2 or more) and whitespace/punctuation: 'Your Account Number' or
+      // 'Bank Account Information' are prose, and pairing them would mask phones, EINs and order numbers.
+      let labelHits = 0;
+      let rest = line;
+      if (nl >= 0 && !/\d/.test(line)) {
         for (const spec of LABELLED) {
           spec.label.lastIndex = 0;
-          for (const lm of line.matchAll(spec.label)) {
-            const col = lm.index;
-            const tok = toks.find((t) => t.col <= col + lm[0].length && t.col + t.len > col)
-              ?? toks.reduce((best, t) => (!best || Math.abs(t.col - col) < Math.abs(best.col - col) ? t : best), null);
-            if (tok) tryValue(spec, tok.a, 0);
+          rest = rest.replace(spec.label, (m) => { labelHits += 1; return ' '.repeat(m.length); });
+        }
+      }
+      if (nl >= 0 && labelHits >= 2 && labelHits <= 16 && !/[A-Za-z]/.test(rest)) {
+        const labels = [];
+        for (const spec of LABELLED) {
+          spec.label.lastIndex = 0;
+          for (const lm of line.matchAll(spec.label)) labels.push({ spec, col: lm.index, len: lm[0].length });
+        }
+        labels.sort((x, y) => x.col - y.col);
+        // Every data row below, until a blank line; digit-free rows (a second header like '(ABA)  (checking)') are
+        // skipped. Cells split on 2+ spaces pair by ORDER when their count matches the labels; otherwise by column.
+        let rs = nl + 1;
+        for (let row = 0; row < 200 && rs < s.length; row++) {
+          const re = s.indexOf('\n', rs) < 0 ? s.length : s.indexOf('\n', rs);
+          const rowText = s.slice(rs, re);
+          if (!rowText.trim()) break;
+          if (/\d/.test(rowText)) {
+            const cells = [...rowText.matchAll(/\S+(?: \S+)*/g)].map((m) => ({ a: rs + m.index, col: m.index, len: m[0].length }));
+            const toks = [...rowText.matchAll(/\S+/g)].map((m) => ({ a: rs + m.index, col: m.index, len: m[0].length }));
+            labels.forEach((l, k) => {
+              const tok = cells.length === labels.length ? cells[k]
+                : toks.find((t) => t.col <= l.col + l.len && t.col + t.len > l.col);
+              if (tok) tryValue(l.spec, tok.a, 0);
+            });
           }
+          if (re >= s.length) break;
+          rs = re + 1;
         }
       }
       if (nl < 0) break;
@@ -347,18 +376,32 @@ export function detectPii(text, opts = {}) {
   // groups with 13-19 digits that passes Luhn is the card. Trailing groups (expiry, CVV, quantity) stay visible.
   for (const m of s.matchAll(/(?<!\d)\d+(?:[ \t-]{1,3}\d+)*(?!\d)/g)) {
     const groups = [...m[0].matchAll(/\d+/g)];
-    // Card-shaped only: one unbroken run, or a first group of exactly 4 (order/claim numbers like 112-3456789-...
-    // would otherwise be masked whenever they happen to pass Luhn, 1 time in 10).
-    const g0 = groups[0][0].length;
-    if (groups.length > 1 && g0 !== 4 && (g0 < 13 || g0 > 19)) continue;
-    let best = null;
-    let digitsSoFar = '';
-    for (const g of groups) {
-      digitsSoFar += g[0];
-      if (digitsSoFar.length > 19) break;
-      if (digitsSoFar.length >= 13 && luhnValid(digitsSoFar)) best = g.index + g[0].length;
+    const total = m[0].replace(/\D/g, '').length;
+    if (/(?:X{2,}|\*{2,})[ -]?$/.test(s.slice(Math.max(0, m.index - 4), m.index))) continue; // the last 4 of a mask
+    // Any group can start a card ('Qty 2 4111...', '2026-11-02 4111 ...'), but only after whitespace (a group after a
+    // dash belongs to the number before it) and only card-shaped: a 4-digit group, or one unbroken 13-19 digit group.
+    // A run of more than 20 digits starting at its first group is a tracking/reference number: left whole.
+    for (let g = 0; g < groups.length; g++) {
+      const gl = groups[g][0].length;
+      if (gl !== 4 && (gl < 13 || gl > 19)) continue;
+      if (g > 0 && !/\s/.test(m[0][groups[g].index - 1])) continue;
+      if (g === 0 && total > 20) continue;
+      let d = '';
+      let best = null;
+      let best1516 = null;
+      for (let h = g; h < groups.length; h++) {
+        d += groups[h][0];
+        if (d.length > 19) break;
+        if (d.length >= 13 && luhnValid(d)) {
+          best = h;
+          if (d.length === 15 || d.length === 16) best1516 = h; // prefer the common lengths: '... 1111 201' keeps 201
+        }
+      }
+      const h = best1516 ?? best;
+      if (h === null) continue;
+      claim('card', m.index + groups[g].index, m.index + groups[h].index + groups[h][0].length);
+      g = h;
     }
-    if (best !== null) claim('card', m.index, m.index + best);
   }
 
   // 3d. The other label-anchored kinds, in priority order.
@@ -371,21 +414,27 @@ export function detectPii(text, opts = {}) {
     claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
   }
   // ... and 3 2 4 joined by single spaces, standing alone (not inside an amount or a longer number).
+  // Only with an SSN / tax context word on the same line: spaced 3-2-4 is also a quantity, a store number, a split phone.
   for (const m of s.matchAll(/(?<![\d,$\/])(?<!\d\.)\d{3} \d{2} \d{4}(?![\d,\/]|\.\d)/g)) {
+    const ls = s.lastIndexOf('\n', m.index) + 1;
+    const le = s.indexOf('\n', m.index) < 0 ? s.length : s.indexOf('\n', m.index);
+    if (!/(?<![A-Za-z])(?:ssn|ss#|social|security|taxpayer|tin|itin|w-?2|1040|1099|employee)(?![a-z])/i.test(s.slice(ls, le))) continue;
     const d = m[0].replace(/\D/g, '');
     claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
   }
 
-  // 3f. A person's street line after an address label: the rest of the label line or the next two lines
-  // (label / name / street). Searched in that slice only, so many labels never scan the whole document.
+  // 3f. A person's street line after an address label: the rest of the label line or the next three lines
+  // (label / name / c/o / street). Searched in that slice only, so many labels never scan the whole document.
   for (const lm of s.matchAll(ADDRESS_LABEL)) {
     const p = lm.index + lm[0].length;
     let end = p;
-    for (let k = 0; k < 3 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0));
+    for (let k = 0; k < 4 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0)); // label line + 3 (label / name / c/o / street)
     if (end < 0) end = s.length;
-    const re = new RegExp(STREET_RE_SOURCE, 'gi');
-    const m = re.exec(s.slice(p, end));
-    if (m) claim('address', p + m.index, p + m.index + m[0].length);
+    const re = new RegExp(STREET_RE_SOURCE, 'g');
+    const slice = s.slice(p, end);
+    for (let m = re.exec(slice); m; m = re.exec(slice)) {
+      if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
+    }
   }
 
   return out
