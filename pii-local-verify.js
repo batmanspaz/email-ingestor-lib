@@ -29,7 +29,7 @@ function asciiDigits(s) {
 // into digits like any other confusable ('432О' -> '4320').
 const XSCRIPT = {
   'О': 'O', 'о': 'o', 'І': 'I', 'і': 'i', 'Ӏ': 'I', 'ӏ': 'l', 'Ѕ': 'S', 'ѕ': 's', 'В': 'B', 'Т': 'T', 'А': 'A', 'З': '3',
-  'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P',
+  'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P', 'Օ': 'O', 'օ': 'o',
 };
 const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
 /**
@@ -39,6 +39,7 @@ const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
  */
 export function normalise(text) {
   let t = String(text ?? '').normalize('NFKC');
+  t = t.replace(/[\u2800\u3164\u115F\u1160\uFFA0]/g, ' '); // blank fillers (Braille, Hangul) are spaces
   t = t.replace(/[\p{Cf}\p{Mn}\p{Me}\r]/gu, '');
   t = t.replace(XSCRIPT_RE, (c) => XSCRIPT[c]);
   // MICR (check line) symbols: transit, amount, on-us, dash become spaces so their numbers stand alone.
@@ -135,8 +136,8 @@ const L = {
   bank_account: /(?<![A-Za-z])(?:acc[o0]unt|acct|a\/c)(?![a-z])/gi,
   dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day)|born)(?![a-z])/gi,
   medical_id: /(?<![A-Za-z])(?:member|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
-  passport: /(?<![A-Za-z])passp?ort(?![a-z])/gi,
-  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|c?dl|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
+  passport: /(?<![A-Za-z])pass?p?ort(?![a-z])/gi,
+  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dl|cdl(?=\s*(?:#|:|no\b|number))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
   agi: /(?<![A-Za-z])(?:prior[\s-]*year|py|last[\s-]*year'?s?)\s+(?:agi|adjusted\s+gross)/gi, // contract: prior-year AGI only
   diagnosis: /(?<![A-Za-z])(?:dx|icd(?:[\s-]*10(?:[\s-]*cm)?)?|diagnos[ie]s|cpt|procedure(?:\s+code)?)(?![a-z])/gi,
@@ -158,29 +159,39 @@ const VALUE = {
   diagnosis: { re: /(?<![0-9A-Za-z])(?:[A-Z]\d[0-9AB](?:\.?[0-9A-Z]{1,4})?|\d{4}[0-9FTU])(?![0-9A-Za-z])/gi, ok: () => true },
 };
 const MBI = /(?<![0-9A-Za-z])[1-9][AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y]\d[ .-]{0,2}[AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y]\d[ .-]{0,2}[AC-HJKMNP-RT-Y]{2}\d{2}(?![0-9A-Za-z])/g;
-const SEP = '(?:[ ._/~-]{1,3}|[ ]*\\n[ ]*)';
-const SSN_SHAPE = new RegExp(`(?<!\\d)\\d{3}${SEP}\\d{2}${SEP}\\d{4}(?!\\d)`, 'g');
-// Any run of digit groups (separators: up to 4 of space/dot/slash/dash, or a line break), digit-only boundaries.
-const CARD_RUN = /(?<!\d)\d+(?:(?:[ ._/-]{1,4}|[ ]*\n[ ]*)\d+)*(?!\d)/g;
+const SEP = '(?:[ ._/~-]{1,3}|-?[ ]*\\n[ ]*)';
+const SSN_SHAPE = new RegExp(`(?<!\\d)\\d{3}(${SEP})\\d{2}(${SEP})\\d{4}(?!\\d)`, 'g');
+// Any run of digit groups (separators: up to 8 of space/dot/slash/tilde/dash, or one or two line breaks).
+const CARD_RUN = /(?<!\d)\d+(?:(?:[ ._/~-]{1,8}|[ ]*\n[ ]*(?:\n[ ]*)?)\d+)*(?!\d)/g;
 const LABEL_ONLY_REST = /^[\s:#.()/-]*$/;
 
-/** Window after a label: the rest of its line; a label with nothing after it but no colon reads the next line too. */
-function labelWindow(t, from, kind) {
+/**
+ * Window after a label: the rest of its line, stopping at the next label only when a value comes first
+ * ('Account number 0001…    Routing number 1238…' are two values; 'Account (ABA …) 0001…' is one). A label with no
+ * value on its line and no colon after it (a header row, or a label alone) reads the next non-blank line too, but
+ * only under its own column: up to where the next label on the header row starts.
+ */
+function labelWindow(t, from, kind, labelStart = from) {
   let eol = t.indexOf('\n', from);
   if (eol < 0) eol = t.length;
-  let win = t.slice(from, Math.min(eol, from + MAX_WINDOW));
-  // ...and stops at the next label of any kind: 'Account number 0001…    Routing number 1238…' are two values.
-  const cut = (w) => {
-    let at = w.length;
-    for (const re of ALL_LABELS) { re.lastIndex = 0; const m = re.exec(w); if (m && m.index > 0 && m.index < at) at = m.index; }
-    return w.slice(0, at);
-  };
-  win = cut(win);
-  const rest = win.replace(/(?<![A-Za-z])(?:number|no\.?|num|#|id)(?![a-z])/gi, '');
-  if (kind !== 'efile_pin' && eol < t.length && !/\d/.test(win) && (LABEL_ONLY_REST.test(rest) || !/:/.test(win))) {
-    let eol2 = t.indexOf('\n', eol + 1);
-    if (eol2 < 0) eol2 = t.length;
-    win = cut(t.slice(from, Math.min(eol2, from + MAX_WINDOW)));
+  const full = t.slice(from, Math.min(eol, from + MAX_WINDOW));
+  let nl = full.length;
+  for (const re of ALL_LABELS) { re.lastIndex = 0; const m = re.exec(full); if (m && m.index > 0 && m.index < nl) nl = m.index; }
+  const head = full.slice(0, nl);
+  let win = /\d/.test(head) ? head : full;
+  const rest = head.replace(/(?<![A-Za-z])(?:number|no\.?|num|#|id)(?![a-z])/gi, '');
+  if (kind !== 'efile_pin' && eol < t.length && !/\d/.test(full) && (LABEL_ONLY_REST.test(rest) || !/:/.test(head))) {
+    let ns = eol + 1;
+    for (let skip = 0; skip < 2 && ns < t.length && t[ns] === '\n'; skip++) ns += 1; // a blank line under the label
+    let ne = t.indexOf('\n', ns);
+    if (ne < 0) ne = t.length;
+    const lineStart = t.lastIndexOf('\n', labelStart - 1) + 1;
+    const colStart = Math.max(0, labelStart - lineStart - 2);
+    const colEnd = nl < full.length ? from + nl - lineStart - 1 : undefined;
+    // the cells (runs split on 2+ spaces) that START inside this label's column
+    const next = t.slice(ns, ne);
+    const cells = [...next.matchAll(/\S+(?: \S+)*/g)].filter((c) => c.index >= colStart && (colEnd === undefined || c.index < colEnd));
+    win = `${head}\n${cells.map((c) => c[0]).join('  ')}`;
   }
   return win;
 }
@@ -200,9 +211,16 @@ export function findPrivateValues(text) {
   for (const m of raw.matchAll(/X{3}-X{2}-(\d{5,})|X{4}-X{4}-X{4}-(\d{5,})/g)) add(m[1] ? 'ssn' : 'card', m[1] ?? m[2]);
   // A letter from another script inside a long digit token: an evasion, not text.
   for (const m of raw.matchAll(/\S+/g)) {
-    if (/[^\x00-\x7F]/.test(m[0]) && /\p{L}/u.test(m[0].replace(/[A-Za-z]/g, '')) && (m[0].match(/\d/g) || []).length >= 5) add('unknown', onlyDigits(m[0]));
+    if (/[^\x00-\x7F]/.test(m[0]) && /\p{L}/u.test(m[0].replace(/[A-Za-z]/g, '')) && (m[0].match(/\d/g) || []).length >= 5
+      && (m[0].match(/\d/g) || []).length / m[0].length >= 0.8) add('unknown', onlyDigits(m[0]));
   }
-  for (const m of folded.matchAll(SSN_SHAPE)) add('ssn', onlyDigits(m[0]));
+  for (const m of folded.matchAll(SSN_SHAPE)) {
+    // 'Store 452 12/2026' (a space then a slash) and a column '104\n12\n2026' (a year) are not SSNs
+    const core = (x) => x.replace(/\s/g, '');
+    if (core(m[1]) !== core(m[2]) && /[./~_]/.test(core(m[1]) + core(m[2]))) continue;
+    if (/\n/.test(m[1] + m[2]) && !core(m[1] + m[2]) && /^(?:19|20)\d\d$/.test(m[0].slice(-4))) continue;
+    add('ssn', onlyDigits(m[0]));
+  }
   for (const m of folded.matchAll(CARD_RUN)) {
     const groups = [...m[0].matchAll(/\d+/g)].map((g) => ({ d: g[0], i: g.index }));
     const sepAfter = (k) => m[0].slice(groups[k].i + groups[k].d.length, groups[k + 1].i);
@@ -210,17 +228,28 @@ export function findPrivateValues(text) {
       const gl = groups[g].d.length;
       // card-shaped starts: a 4-digit group, one unbroken 13-19 digit group, or (only with plain-space separators,
       // never dashes: order numbers like 112-3456789-1234567 stay out) any group of 4+ digits.
-      const spaceNext = g + 1 < groups.length && sepAfter(g) === ' ';
-      if (gl !== 4 && (gl < 13 || gl > 19) && !(gl >= 4 && spaceNext)) continue;
+      // odd starts (a 5-, 6- or 12-digit group, then ONE space: '41111 11111 111111', '411111111111 1111') only when
+      // every group in the span has 4+ digits — phones, UPCs and order numbers followed by short numbers stay out.
+      const oddStart = [5, 6, 12].includes(gl) && g + 1 < groups.length && sepAfter(g) === ' ';
+      if (gl !== 4 && (gl < 13 || gl > 19) && !oddStart) continue;
       let d = '';
-      let odd = false; // a dot, slash or line break between groups: then only 4-4-4-4 / 4-6-5 shapes count
+      let odd = false; // a long or non-space separator between groups: then only 4-4-4-4 / 4-6-5 shapes count
+      const seps = new Set();
       for (let h = g; h < groups.length; h++) {
-        if (h > g && !/^[ -]+$/.test(sepAfter(h - 1))) odd = true;
+        if (h > g) {
+          const sp = sepAfter(h - 1);
+          if (!/^[ -]{1,4}$/.test(sp)) odd = true;
+          seps.add(sp);
+        }
         d += groups[h].d;
         if (d.length > 19) break;
         if (d.length < 13 || !luhn(d)) continue;
-        const lens = groups.slice(g, h + 1).map((x) => x.d.length).join(',');
+        const spanGroups = groups.slice(g, h + 1);
+        const lens = spanGroups.map((x) => x.d.length).join(',');
         if (odd && !/^4(,4)+$/.test(lens) && lens !== '4,6,5') continue;
+        // dots/slashes/tildes only as ONE separator used throughout ('4111.1111.1111.1111', never '6005.4831 4924.6282')
+        if ([...seps].some((x) => /[./~]/.test(x)) && seps.size > 1) continue;
+        if (oddStart && spanGroups.some((x) => x.d.length < 4)) continue;
         add('card', d);
       }
     }
@@ -241,12 +270,13 @@ export function findPrivateValues(text) {
     for (const lm of raw.matchAll(label)) { // labels on the unfolded text: 'DOB' is all confusable letters
       const from = lm.index + lm[0].length;
       // alphanumeric kinds read the raw window (letters matter); the rest read the folded one
-      const src = labelWindow(ALNUM_KINDS.has(kind) ? raw : folded, from, kind);
+      const src = labelWindow(ALNUM_KINDS.has(kind) ? raw : folded, from, kind, lm.index);
       for (const vm of src.matchAll(spec.re)) {
         if (!spec.ok(vm[0], lm[0])) continue;
         const key = ALNUM_KINDS.has(kind) ? vm[0].toUpperCase().replace(/[- ]/g, '') : onlyDigits(vm[0]);
         if (kind === 'routing' && key.length !== 9) continue;
         if (kind === 'dl_id' && /^\d{1,2}\/\d/.test(vm[0])) continue; // a date after "DL ... DOB"
+        if (kind === 'dl_id' && /^lic/i.test(lm[0]) && !/[A-Za-z]/.test(vm[0])) continue; // 'CA Lic # 1045678': a contractor licence
         if (kind === 'diagnosis' && !/\d/.test(key)) continue;
         add(kind, key || vm[0]);
       }
@@ -257,29 +287,37 @@ export function findPrivateValues(text) {
 
 // ── D10: person-shaped street lines ─────────────────────────────────────────────────────────────────
 const SUFFIXES = ['st', 'street', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulevard', 'ln', 'lane', 'way', 'dr', 'drive',
-  'ct', 'court', 'pl', 'place', 'pkwy', 'parkway', 'hwy', 'highway', 'ter', 'terrace', 'cir', 'circle', 'trl', 'trail', 'sq',
-  'square', 'loop', 'crescent', 'cres', 'row', 'pike', 'alley', 'plaza', 'expy', 'fwy', 'cove', 'ridge', 'hts', 'heights'];
+  'ct', 'court', 'pl', 'place', 'pkwy', 'parkway', 'hwy', 'highway', 'ter', 'terrace', 'cir', 'circle', 'trl', 'trail',
+  'square', 'loop', 'crescent', 'cres', 'pike', 'alley', 'plaza', 'expy', 'fwy', 'cove', 'ridge', 'hts', 'heights'];
 // house number (optionally '-12' or '-B'), 1-6 name words, a suffix — not followed by a price ('EGGS 12 CT  4.99').
 const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b`, 'i');
-const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])|#\s?\d+|www\.|\.com\b|(?<![a-z])(?:tel|phone)(?![a-z])/i;
+// Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
+const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
 const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
+const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
 
 /**
- * Is there a person-shaped street line in the text? Lines split on line breaks, page breaks and column gaps (2+
- * spaces / tabs). A street line is the business's own (not a residual) only when the line just above it (or the
- * line itself, or — in the first three lines — anything above it) shows business evidence and no person label.
+ * Is there a person-shaped street line in the text? Lines split on line and page breaks; each line on column gaps
+ * (2+ spaces). A street segment is the business's own (not a residual) only when what sits directly before it — the
+ * previous segment on its line, else the whole previous line — shows business evidence, and no person label is near.
+ * The street segment's own words never count ('42 Market St'). Under the top line, a top line that is not a person's
+ * name ('TARGET', 'EXAMPLE CO') counts as the business header.
  */
 export function hasPersonStreetLine(text) {
   const t = normalise(text).replace(ANY_MASK, ' ');
-  const lines = t.split(/\n|\f| {2,}/).map((l) => l.trim()).filter(Boolean);
-  const foldedLines = lines.map((l) => foldConfusions(l));
-  for (let k = 0; k < lines.length; k++) {
-    if (!STREETLINE.test(lines[k]) && !STREETLINE.test(foldedLines[k])) continue;
-    const above = lines.slice(Math.max(0, k - 2), k);
-    if (above.some((l) => PERSON.test(l)) || PERSON.test(lines[k])) return true;
-    const ctx = k < 3 ? lines.slice(0, k + 1) : [lines[k - 1], lines[k]];
-    if (!ctx.some((l) => BUSINESS.test(l))) return true;
+  const lines = t.split(/\n|\f/).map((l) => l.trim()).filter(Boolean);
+  for (let li = 0; li < lines.length; li++) {
+    const segs = lines[li].split(/ {2,}/).map((x) => x.trim()).filter(Boolean);
+    for (let si = 0; si < segs.length; si++) {
+      if (!STREETLINE.test(segs[si]) && !STREETLINE.test(foldConfusions(segs[si]))) continue;
+      const near = [...lines.slice(Math.max(0, li - 2), li), ...segs.slice(0, si)];
+      if (near.some((l) => PERSON.test(l)) || PERSON.test(segs[si])) return true;
+      const prev = si > 0 ? segs[si - 1] : li > 0 ? lines[li - 1] : '';
+      if (BUSINESS.test(prev)) continue;
+      if (si === 0 && li === 1 && !PERSON_NAME.test(prev)) continue; // under the top line, which is not a name
+      return true;
+    }
   }
   return false;
 }
@@ -337,6 +375,8 @@ async function verifyInner({ buffer, redactedText, kind = 'pdf', streetLineCheck
 
   // 1. anything private left in the redacted text itself
   for (const v of findPrivateValues(unmasked)) push(v.kind, 'redacted_text');
+  // the first five SSN digits left visible beside an SSN mask make the whole number
+  if (/(?<!\d)\d{3}[ ._-]?\d{2}[ ._-]{0,3}X{3}-X{2}-\d{4}/.test(normalise(text))) push('ssn', 'redacted_text');
 
   // 2. D10: a person's street line in cloud-bound text
   if (streetLineCheck && hasPersonStreetLine(text)) push('address', 'street_line');
@@ -354,15 +394,22 @@ async function verifyInner({ buffer, redactedText, kind = 'pdf', streetLineCheck
   }
   // Compare per digit RUN, never against all digits joined: a joined string matches short values by coincidence.
   const redactedRuns = [...foldConfusions(unmasked).matchAll(/\d(?:[ ,./-]{0,2}\d)*/g)].map((m) => onlyDigits(m[0]));
-  const runSet = new Set(redactedRuns);
-  const runsJoined = `|${redactedRuns.join('|')}|`;
-  const redactedAlnum = normalise(unmasked).toUpperCase().replace(/[^0-9A-Z]/g, '');
+  // Every substring of each redacted digit run, for the value lengths we will look up (runs up to 64 digits; longer
+  // runs are searched directly) — linear in the text, not values x text.
   const values = findPrivateValues(original);
+  const lens = new Set(values.filter((v) => /^\d+$/.test(v.value)).map((v) => v.value.length));
+  const subs = new Set();
+  const longRuns = [];
+  for (const r of redactedRuns) {
+    if (r.length > 64) { longRuns.push(r); continue; }
+    for (const L of lens) for (let i = 0; i + L <= r.length; i++) subs.add(r.slice(i, i + L));
+  }
+  const redactedAlnum = normalise(unmasked).toUpperCase().replace(/[^0-9A-Z]/g, '');
   const byKind = {};
   for (const v of values) (byKind[v.kind] ??= []).push(v);
   for (const [k, vs] of Object.entries(byKind)) {
     for (const v of vs) {
-      const hit = /^\d+$/.test(v.value) ? (runSet.has(v.value) || runsJoined.includes(v.value)) : redactedAlnum.includes(v.value);
+      const hit = /^\d+$/.test(v.value) ? (subs.has(v.value) || longRuns.some((r) => r.includes(v.value))) : redactedAlnum.includes(v.value);
       if (v.value.length >= 4 && hit) push(k, 'cross_ocr');
     }
     const maskRe = MASK_TOKENS[k];
