@@ -230,6 +230,33 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
   };
 }
 
+// ── Hook 1 guard token (#2945 L4b.1) ────────────────────────────────────────────────────────────────
+// ocr.js refuses to send pixels under enforce unless opts.piiCleared is a token minted HERE. The set is module-private
+// and holds object identities, so a string, `true`, a plain object or a JSON round-trip can never pass; a token is
+// single-use (consumed by the check) and never reaches the SDK request.
+const CLEARED = new WeakSet();
+function mintPiiClearance() {
+  const token = Object.freeze(Object.create(null));
+  CLEARED.add(token);
+  return token;
+}
+/** True once for a token this module minted; false for anything else (and for the same token a second time). */
+export function consumePiiClearance(token) {
+  if ((typeof token !== 'object' && typeof token !== 'function') || token === null || !CLEARED.has(token)) return false;
+  CLEARED.delete(token);
+  return true;
+}
+/**
+ * Whether the ocr.js guard applies to a call: the process flag resolves to enforce (unknown values included, G1.3),
+ * or the caller passed opts.piiMode resolving to enforce. Either one is enough: an explicit opts.piiMode 'off' cannot
+ * switch a process-wide enforce off.
+ */
+export function piiGuardActive(opts, env = process.env) {
+  if (piiLocalOcrMode(env) === 'enforce') return true;
+  const m = opts && typeof opts === 'object' ? opts.piiMode : undefined;
+  return m !== undefined && piiLocalOcrMode({ PII_LOCAL_OCR: m }) === 'enforce';
+}
+
 // ── producer seam ───────────────────────────────────────────────────────────────────────────────────
 export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText, env = process.env } = {}) {
   const mode = piiLocalOcrMode(env);
@@ -260,14 +287,26 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
   if (mode === 'shadow') {
     // today's path is returned as soon as it is ready; the local pipeline runs beside it and is never awaited
     let inFlight = 0; // one shadow run at a time; extra runs are dropped so shadow work cannot pile up beside today's path
-    const shadow = (orig, kind) => async (buffer, ...args) => {
-      if (inFlight < 1) {
-        inFlight += 1;
-        try {
-          Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}).finally(() => { inFlight -= 1; });
-        } catch { inFlight -= 1; /* never affects today's path */ }
-      }
-      return orig(buffer, ...args);
+    // Shadow is the one place the seam itself sends pixels (today's path, chosen explicitly). When the ocr.js guard is
+    // active in this process (process flag enforce, or opts.piiMode enforce), the forwarded opts carry a fresh
+    // single-use token; otherwise the caller's args are forwarded untouched (same objects).
+    const shadow = (orig, kind) => {
+      const optsAt = kind === 'pdf' ? 1 : 2; // ocrImagePdf(buffer, filename, opts) / ocrImage(buffer, filename, ext, opts)
+      return async (buffer, ...args) => {
+        if (inFlight < 1) {
+          inFlight += 1;
+          try {
+            Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}).finally(() => { inFlight -= 1; });
+          } catch { inFlight -= 1; /* never affects today's path */ }
+        }
+        if (piiGuardActive(args[optsAt])) {
+          const fwd = [...args];
+          while (fwd.length < optsAt) fwd.push(undefined);
+          fwd[optsAt] = { ...(fwd[optsAt] ?? {}), piiCleared: mintPiiClearance() };
+          return orig(buffer, ...fwd);
+        }
+        return orig(buffer, ...args);
+      };
     };
     return { ocrImagePdf: shadow(ocrImagePdf, 'pdf'), ocrImage: shadow(ocrImage, 'image') };
   }

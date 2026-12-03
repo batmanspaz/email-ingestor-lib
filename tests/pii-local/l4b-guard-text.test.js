@@ -1,4 +1,4 @@
-// #2945 L4b items 1+2 RED (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b; canonical plan §3 Hook 1).
+// #2945 L4b items 1+2 (RED first at 4117ac3, now GREEN) (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b; canonical plan §3 Hook 1).
 //
 // 1. Guard: under enforce (env PII_LOCAL_OCR resolves to enforce, or opts.piiMode === 'enforce'), ocrImagePdf/ocrImage
 //    throw E_PII_NOT_CLEARED unless opts.piiCleared is a token minted by ocrLocalFirst (a module-private WeakSet:
