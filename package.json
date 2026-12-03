@@ -10,7 +10,8 @@
   "scripts": {
     "test": "vitest run --dir tests",
     "test:green": "vitest run --dir tests --exclude \"**/*.red.test.js\"",
-    "test:red": "vitest run --dir tests red.test"
+    "test:red": "vitest run --dir tests red.test",
+    "test:darwin": "REQUIRE_DARWIN=1 vitest run --dir tests --exclude \"**/*.red.test.js\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

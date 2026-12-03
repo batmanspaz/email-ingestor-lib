@@ -6,17 +6,18 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runLocalOcr, localOcrHealth, resetLocalOcrStats, CLI_VERSION } from '../../local-ocr.js';
 import { assertLocalOnlyDir } from '../../local-paths.js';
+import { DARWIN, MACOS_ONLY } from '../support/platform.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FX = (f) => fs.readFileSync(path.join(ROOT, 'tests/pii-local/fixtures/ocr', f));
 const CLI = path.join(ROOT, 'local-ocr/bin/intake-vision-ocr');
-const canBuild = process.platform === 'darwin' && (() => { try { execFileSync('/usr/bin/xcrun', ['--find', 'swiftc'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+// macOS-only (Vision CLI): runs on every Mac (a missing swiftc fails tests/platform-guard.test.js), skips on Linux CI.
 const ocr = (buf, kind) => runLocalOcr(buf, { kind, deps: { cliPath: CLI, osBuild: async () => 'test', timeoutMs: 120_000 } });
 const lines = (r) => r.pages.flatMap((p) => p.lines.map((l) => l.text));
 const exe = process.execPath;
 const fakeRun = (code, stdout) => ({ execFile: vi.fn(async () => ({ code, stdout })), cliPath: exe, osBuild: async () => '25G83' });
 
-describe.skipIf(!canBuild)('r2 integration: the real Vision CLI', () => {
+describe.runIf(DARWIN)(`r2 integration: the real Vision CLI ${MACOS_ONLY}`, () => {
   beforeAll(() => { execFileSync('/bin/bash', [path.join(ROOT, 'local-ocr/build.sh')], { stdio: 'ignore' }); }, 300_000);
 
   it('a small label and its larger bold value come out on one line, label first', async () => {

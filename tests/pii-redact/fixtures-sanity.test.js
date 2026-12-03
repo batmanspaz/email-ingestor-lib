@@ -3,13 +3,15 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { buildFixtures, inspectPdf, leaks, allLeaks, partialLeaks, negativesPresent, privateDigitsIn, regionStats, ocrImageFile, probeImage, installNetworkGuard, normalizeForCheck, SECRETS } from './support/harness.mjs';
 import { execFileSync } from 'node:child_process';
+import { DARWIN, MACOS_ONLY } from '../support/platform.mjs';
 
 let fx;
-beforeAll(() => { fx = buildFixtures(); }, 120_000);
+// The harness needs PyMuPDF, tesseract and sips (pc-server); see engine-prereqs.test.js.
+beforeAll(() => { if (DARWIN) fx = buildFixtures(); }, 120_000);
 
 const PDF_WITH_TEXT = ['text_layer.pdf', 'footer_every_page.pdf', 'split_spans.pdf', 'unicode_dashes.pdf', 'white_on_white.pdf'];
 
-describe('fixture generator (positive controls)', () => {
+describe.runIf(DARWIN)(`fixture generator (positive controls) ${MACOS_ONLY}`, () => {
   it('writes every fixture named in the manifest', () => {
     expect(fx.names.length).toBeGreaterThanOrEqual(20);
     for (const n of fx.names) expect(fx.read(n).length, n).toBeGreaterThan(0);
@@ -75,7 +77,7 @@ describe('fixture generator (positive controls)', () => {
 // ROUND 2 positive controls (red-team fold-in). Each proves the new fixture really contains what it claims and that
 // the independent inspector can see it — otherwise the matching RED test would be vacuous (Opus D21).
 // ---------------------------------------------------------------------------------------------------------------
-describe('round-2 fixtures are what they claim (positive controls)', () => {
+describe.runIf(DARWIN)(`round-2 fixtures are what they claim (positive controls) ${MACOS_ONLY}`, () => {
   it('[Opus D21/H5] unicode_dashes.pdf really contains U+00A0, U+2013 and U+2011 (Unicode TTF embedded)', () => {
     const r = inspectPdf(fx.read('unicode_dashes.pdf'), { ocr: false });
     const cps = new Set([...r.surfaces.text.join('')].map((c) => c.codePointAt(0)));
@@ -199,7 +201,7 @@ describe('round-2 fixtures are what they claim (positive controls)', () => {
 // ROUND 3 positive controls (Fable red-team, fable-redact-p0-r2.md). Each proves the blind spot is real for a
 // page-render-only inspector AND that the new `images` / `embedded_bin` / xobject-pixel checks see it.
 // ---------------------------------------------------------------------------------------------------------------
-describe('round-3 fixtures: pixels a page render never shows (positive controls)', () => {
+describe.runIf(DARWIN)(`round-3 fixtures: pixels a page render never shows (positive controls) ${MACOS_ONLY}`, () => {
   const SSNK = ['ssn1', 'ssn2', 'itin'];
 
   it('[Fable C1 / naive #7] overlay_rect_image.pdf: page-render OCR and page-render pixels look redacted; the image XObject at native resolution still has the SSNs', () => {

@@ -1,4 +1,4 @@
-// #2945 L3 RED — the REDs plan §8 adds before the L3 build (plan 2026-12-02 §11, Paul D9-D12 approved 12-02 19:2x).
+// #2945 L3 (was RED; green since L3c/L3d, renamed out of *.red in L4a) — the REDs plan §8 adds before the L3 build (plan 2026-12-02 §11, Paul D9-D12 approved 12-02 19:2x).
 //   L3.1 model post-filter      ocr-local-first.js  postFilterSpans(text, spans) -> spans
 //   L3.2 llama-server lifecycle pii-local-model.js  createLlamaServerManager({...}) -> {start, stop, health}
 //   L3.3 timeouts               ocr-local-first.js  createLocalPipeline({..., limits:{docMs,pageMs}}), PIPELINE_LIMITS

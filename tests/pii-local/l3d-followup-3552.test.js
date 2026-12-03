@@ -7,18 +7,19 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runLocalOcr, localOcrHealth, resetLocalOcrStats, CLI_VERSION } from '../../local-ocr.js';
 import { assertLocalOnlyDir } from '../../local-paths.js';
+import { DARWIN, MACOS_ONLY } from '../support/platform.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FX = (f) => fs.readFileSync(path.join(ROOT, 'tests/pii-local/fixtures/ocr', f));
 const CLI = path.join(ROOT, 'local-ocr/bin/intake-vision-ocr');
-const canBuild = process.platform === 'darwin' && (() => { try { execFileSync('/usr/bin/xcrun', ['--find', 'swiftc'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+// macOS-only (Vision CLI): runs on every Mac (a missing swiftc fails tests/platform-guard.test.js), skips on Linux CI.
 const ocr = (buf, kind) => runLocalOcr(buf, { kind, deps: { cliPath: CLI, osBuild: async () => 'test', timeoutMs: 120_000 } });
 const lines = (r) => r.pages.flatMap((p) => p.lines.map((l) => l.text));
 const HELD = { ok: false, held: true, reason: 'vision_unavailable' };
 const exe = process.execPath;
 const fakeRun = (code, stdout) => ({ execFile: vi.fn(async () => ({ code, stdout })), cliPath: exe, osBuild: async () => '25G83' });
 
-describe.skipIf(!canBuild)('#3552 integration: orientation is chosen from the text direction, every turn', () => {
+describe.runIf(DARWIN)(`#3552 integration: orientation is chosen from the text direction, every turn ${MACOS_ONLY}`, () => {
   beforeAll(() => { execFileSync('/bin/bash', [path.join(ROOT, 'local-ocr/build.sh')], { stdio: 'ignore' }); }, 300_000);
   it.each(['label-value.jpg', 'label-value-90.jpg', 'label-value-270.jpg', 'label-value-180.jpg'])('%s: every label comes before its value, top to bottom', async (f) => {
     const r = await ocr(FX(f), 'image');
@@ -100,15 +101,14 @@ describe('#3552: health', () => {
 describe('#3552: firmlink form on every side', () => {
   const home = fs.realpathSync(os.homedir());
   const FL = '/System/Volumes/Data';
-  const ok = fs.existsSync(path.join(FL, home));
-  it.skipIf(!ok).each([
+  it.runIf(DARWIN).each([
     [path.join(FL, home, 'Documents'), path.join(FL, home)],
     [path.join(home, 'Documents'), path.join(FL, home)],
-  ])('%s with home %s is refused', (dir, h) => {
+  ])(`%s with home %s is refused ${MACOS_ONLY}`, (dir, h) => {
     let err; try { assertLocalOnlyDir(dir, { home: h }); } catch (e) { err = e; }
     expect(err?.code).toBe('E_CLOUD_SYNCED_DIR');
   });
-  it.skipIf(!ok)('allowedBases in firmlink form still admit the plain folder', () => {
+  it.runIf(DARWIN)(`allowedBases in firmlink form still admit the plain folder ${MACOS_ONLY}`, () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(home, '.pii-3552-allow-')));
     try {
       expect(assertLocalOnlyDir(dir, { home, allowedBases: [path.join(FL, dir)] })).toBe(dir);
