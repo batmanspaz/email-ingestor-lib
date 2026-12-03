@@ -82,7 +82,8 @@ export const FORCED_READ_ONLY_ACCOUNTS = Object.freeze(['emilee.stone@collagesou
 function canonicalAccount(account) {
   const s = String(account ?? '').trim();
   const m = s.match(/<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
-  const e = (m ? m[1] : s).trim().toLowerCase();
+  // A path spelling ('./addr', 'x/../addr', 'dir\\addr') names the same token file under CRED_DIR: keep its last segment.
+  const e = (m ? m[1] : s).split(/[\\/]/).pop().trim().toLowerCase();
   const at = e.lastIndexOf('@');
   if (at < 1) return e;
   let local = e.slice(0, at).split('+')[0];
@@ -93,10 +94,30 @@ function canonicalAccount(account) {
 
 const FORCED_CANONICAL = new Set(FORCED_READ_ONLY_ACCOUNTS.map(canonicalAccount));
 
-/** True for every spelling of a FORCED_READ_ONLY_ACCOUNTS address. */
+/**
+ * True for every spelling of a FORCED_READ_ONLY_ACCOUNTS address. Fails closed on look-alike values too: a String
+ * object or a one-element array whose string form is her address counts as hers (Tier 2 r1, #110).
+ */
 export function isForcedReadOnlyAccount(account) {
-  if (typeof account !== 'string' || !account.includes('@')) return false;
-  return FORCED_CANONICAL.has(canonicalAccount(account));
+  let s;
+  if (typeof account === 'string') s = account;
+  else if (account instanceof String) s = account.valueOf();
+  else if (Array.isArray(account) && account.length === 1 && (typeof account[0] === 'string' || account[0] instanceof String)) s = String(account[0]);
+  else return false;
+  if (!s.includes('@')) return false;
+  return FORCED_CANONICAL.has(canonicalAccount(s));
+}
+
+/**
+ * Thrown by GmailClient.fromTokenFile() when the account is not a plain string, or contains a path separator or
+ * '..' (it becomes part of a credentials path). Fixed message: never the value, never an address (#3407 Tier 2 r1).
+ */
+export class InvalidAccountNameError extends Error {
+  constructor() {
+    super('account must be a plain address string with no path separators or ".." (refusing to resolve a token file)');
+    this.name = 'InvalidAccountNameError';
+    this.code = 'INVALID_ACCOUNT_NAME';
+  }
 }
 
 /** The only API verbs a read-only account may call. */
