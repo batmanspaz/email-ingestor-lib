@@ -9,6 +9,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 
 export const VISION_OCR_SCHEMA = Object.freeze({
   type: 'object',
@@ -133,6 +134,11 @@ export const CLI_VERSION = '2945.3552.2';
 // process and, when a state file is configured (deps.stateFile / PII_LOCAL_OCR_STATE_FILE), updated in it under a lock
 // (read, apply this run's change, write a temp file, rename) so concurrent processes never lose each other's updates
 // and a separate health reader sees the same history.
+// A run whose change cannot be written (lock busy past the retry budget, write error) appends that change as one line
+// to the sidecar `<state>.fail` (O_APPEND, no lock needed). A separate reader treats a sidecar as not ok
+// (state_persist_failed) and counts its pending changes; the next writer that does get the lock folds the sidecar into
+// the state BEFORE its own change and only then removes it, so a failure that could not be written is never erased.
+// A state dir the reader cannot write to is not ok either (state_dir_unwritable): no writer could record anything there.
 const FRESH = () => ({ lastSuccessAt: null, lastAttemptAt: null, lastFailure: null, consecutiveFailures: 0, consecutiveContentFailures: 0 });
 const STATS = { ...FRESH(), persistFailed: false };
 export function resetLocalOcrStats() { Object.assign(STATS, FRESH(), { persistFailed: false }); }
@@ -143,11 +149,56 @@ const CONTENT_CAUSES = new Set(['encrypted', 'blank_document', 'sideways_page'])
 const STREAK_CAUSES = new Set(['blank_document', 'sideways_page']);
 const EXIT_CAUSE = { 7: 'encrypted', 8: 'sideways_page' };
 export const CONTENT_STREAK_STALE = 5;
+/** A timestamp more than this far in the future is a bad clock or a damaged file, never a recent success. */
+const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const KEYS = Object.keys(FRESH());
+const CAUSE_RE = /^[a-z_]{1,40}$/;
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+/** Every key either absent/null (its default) or of the right type. Anything else is a damaged file, never a success. */
+function shapeOk(j) {
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return false;
+  for (const k of ['lastSuccessAt', 'lastAttemptAt', 'lastFailure']) if (j[k] != null && typeof j[k] !== 'string') return false;
+  for (const k of ['consecutiveFailures', 'consecutiveContentFailures']) if (j[k] != null && !isCount(j[k])) return false;
+  return true;
+}
+const normalize = (j) => Object.fromEntries(KEYS.map((k) => [k, j[k] ?? FRESH()[k]]));
+/** @returns {{st:object}|{corrupt:true}|null} null = missing or unreadable */
 function readState(file) {
+  let j;
+  try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  return shapeOk(j) ? { st: normalize(j) } : { corrupt: true };
+}
+/** One run's change as data (so it can be written to the sidecar and folded in later). */
+function applyChange(st, ev) {
+  if (ev.t === 'ok') {
+    st.lastSuccessAt = st.lastAttemptAt = ev.at;
+    st.consecutiveFailures = 0;
+    st.consecutiveContentFailures = 0;
+    return;
+  }
+  st.lastFailure = ev.cause;
+  st.lastAttemptAt = ev.at;
+  if (STREAK_CAUSES.has(ev.cause)) st.consecutiveContentFailures += 1;
+  else if (!CONTENT_CAUSES.has(ev.cause)) st.consecutiveFailures += 1;
+}
+const sidecarOf = (file) => `${file}.fail`;
+/** Pending changes in a sidecar, oldest first. A line that does not parse counts as an engine failure (fail closed). */
+function parseSidecar(raw, mtimeIso) {
+  const out = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { e = null; }
+    const valid = e && typeof e === 'object' && typeof e.at === 'string' &&
+      (e.t === 'ok' || (e.t === 'held' && typeof e.cause === 'string' && CAUSE_RE.test(e.cause)));
+    out.push(valid ? { t: e.t, at: e.at, ...(e.t === 'held' ? { cause: e.cause } : {}) } : { t: 'held', cause: 'sidecar_corrupt', at: mtimeIso });
+  }
+  return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+function readSidecar(sideFile) {
   try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Object.fromEntries(KEYS.map((k) => [k, j[k] ?? FRESH()[k]]));
+    const raw = fs.readFileSync(sideFile, 'utf8');
+    return parseSidecar(raw, new Date(fs.statSync(sideFile).mtimeMs).toISOString());
   } catch { return null; }
 }
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -165,31 +216,45 @@ function withLock(file, fn) {
   }
   throw new Error('state lock busy');
 }
-/** Apply one run's change to the in-memory stats and, when configured, to the state file (locked). */
-function record(file, change) {
-  change(STATS);
+/** Apply one run's change to the in-memory stats and, when configured, to the state file (locked; sidecar on failure). */
+function record(file, ev) {
+  applyChange(STATS, ev);
   if (!file) return;
   try {
     withLock(file, () => {
-      const st = readState(file) ?? FRESH();
-      change(st);
-      const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
-      fs.renameSync(tmp, file);
-      Object.assign(STATS, st);
+      // Claim the sidecar first (atomic rename), so a failing writer appending meanwhile starts a new one, not lost.
+      const side = sidecarOf(file);
+      const claim = `${side}.${process.pid}.claim`;
+      let pending = [];
+      let claimedRaw = null;
+      try { fs.renameSync(side, claim); claimedRaw = fs.readFileSync(claim, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      try {
+        if (claimedRaw !== null) pending = parseSidecar(claimedRaw, new Date().toISOString());
+        const st = readState(file)?.st ?? FRESH(); // missing or corrupt: start fresh, never build on a damaged file
+        for (const p of pending) applyChange(st, p);
+        applyChange(st, ev);
+        const tmp = `${file}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
+        fs.renameSync(tmp, file);
+        Object.assign(STATS, st);
+      } catch (e) {
+        // Put the claimed changes back (append, or the claim itself back in place); never drop them.
+        if (claimedRaw !== null) {
+          try { fs.appendFileSync(side, claimedRaw, { mode: 0o600 }); } catch { try { fs.renameSync(claim, side); } catch { /* kept as .claim */ } claimedRaw = null; }
+        }
+        throw e;
+      } finally {
+        if (claimedRaw !== null) { try { fs.unlinkSync(claim); } catch { /* gone */ } }
+      }
     });
     STATS.persistFailed = false;
   } catch {
     STATS.persistFailed = true; // surfaced by health (state_persist_failed); OCR itself carries on
+    try { fs.appendFileSync(sidecarOf(file), `${JSON.stringify(ev)}\n`, { mode: 0o600 }); } catch { /* dir unwritable: state_dir_unwritable */ }
   }
 }
 function heldIn(file, cause) {
-  record(file, (st) => {
-    st.lastFailure = cause;
-    st.lastAttemptAt = new Date().toISOString();
-    if (STREAK_CAUSES.has(cause)) st.consecutiveContentFailures += 1;
-    else if (!CONTENT_CAUSES.has(cause)) st.consecutiveFailures += 1;
-  });
+  record(file, { t: 'held', cause, at: new Date().toISOString() });
   return { ...HELD };
 }
 
@@ -222,11 +287,7 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
     let osBuild = null;
     try { osBuild = await (deps.osBuild ?? defaultOsBuild)(); } catch { osBuild = null; }
     const text = pages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\f');
-    record(stateFile, (st) => {
-      st.lastSuccessAt = st.lastAttemptAt = new Date().toISOString();
-      st.consecutiveFailures = 0;
-      st.consecutiveContentFailures = 0;
-    });
+    record(stateFile, { t: 'ok', at: new Date().toISOString() });
     return { ok: true, engine: 'vision', text, pages, osBuild, page_count: j.pages.length, skipped_pages: skipped, content_partial: skipped.length > 0 };
   } catch (e) {
     return held(e?.code === 'ETIMEDOUT' ? 'timeout' : e?.code === 'ENOENT' ? 'spawn_enoent' : e?.name === 'AbortError' ? 'aborted' : 'spawn_error');
@@ -240,7 +301,10 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
  *                 empty/sideways holds (content_failures_without_success); attempts but never a success
  *                 (never_succeeded); recent attempts but the last success older than maxIdleMs (success_too_old);
  *   idle        — no attempt at all (no_attempts) or none within maxIdleMs (no_recent_attempts): not a fault, not ok;
- *   degraded    — this OS build is not the benchmarked one, or the state file cannot be written / read;
+ *   degraded    — this OS build is not the benchmarked one; or the state cannot be trusted: a change another process
+ *                 could not write (state_persist_failed, sidecar), a state dir no one can write to (state_dir_unwritable),
+ *                 an unreadable (state_file_unreadable) or wrongly typed (state_corrupt) state file, or a timestamp that
+ *                 does not parse or lies more than 5 min ahead (bad_timestamp);
  *   ok          — a recent success, nothing failing since, matching build, healthy state file.
  * Pass the stateFile the pipeline uses to read health from another process (or pass `stats`).
  */
@@ -248,13 +312,25 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
   const checks = [];
   let st;
   if (stats) {
-    st = { ...FRESH(), ...stats };
-    if (!stats.lastAttemptAt) st.lastAttemptAt = stats.lastSuccessAt ?? null;
+    if (shapeOk(stats)) {
+      st = normalize(stats);
+      if (!stats.lastAttemptAt) st.lastAttemptAt = stats.lastSuccessAt ?? null;
+    } else { checks.push({ id: 'state_corrupt', ok: false }); st = FRESH(); }
   } else if (file) {
-    st = readState(file);
-    if (!st) { checks.push({ id: 'state_file_unreadable', ok: false }); st = { ...FRESH(), ...STATS }; }
+    const r = readState(file);
+    if (!r) { checks.push({ id: 'state_file_unreadable', ok: false }); st = { ...FRESH(), ...STATS }; }
+    else if (r.corrupt) { checks.push({ id: 'state_corrupt', ok: false }); st = FRESH(); }
+    else st = r.st;
+    // Changes another process could not write: not ok, and counted (a separate reader must not report a stale ok).
+    const pending = readSidecar(sidecarOf(file));
+    if (pending) {
+      checks.push({ id: 'state_persist_failed', ok: false });
+      st = { ...st };
+      for (const p of pending) applyChange(st, p);
+    }
+    try { fs.accessSync(path.dirname(file), fs.constants.W_OK); } catch { checks.push({ id: 'state_dir_unwritable', ok: false }); }
   } else st = { ...FRESH(), ...STATS };
-  if (!stats && STATS.persistFailed) checks.push({ id: 'state_persist_failed', ok: false });
+  if (!stats && STATS.persistFailed && !checks.some((c) => c.id === 'state_persist_failed')) checks.push({ id: 'state_persist_failed', ok: false });
   let status = 'ok';
   const cli = [];
   if (!cliPath) cli.push('cli_unset');
@@ -268,8 +344,12 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
   if (st.consecutiveFailures > 0) stale.push('failing_since_last_success');
   if (st.consecutiveContentFailures >= CONTENT_STREAK_STALE) stale.push('content_failures_without_success');
   const age = (t) => now - Date.parse(t);
+  // A timestamp that does not parse, or lies more than MAX_CLOCK_SKEW_MS ahead, proves nothing (never a recent success).
+  const badTs = ['lastSuccessAt', 'lastAttemptAt'].some((k) => st[k] != null && !(age(st[k]) >= -MAX_CLOCK_SKEW_MS));
+  if (badTs) checks.push({ id: 'bad_timestamp', ok: false });
   let idle = null;
-  if (!st.lastAttemptAt) idle = 'no_attempts';
+  if (badTs) { /* ages are meaningless; bad_timestamp already makes it not ok */ }
+  else if (!st.lastAttemptAt) idle = 'no_attempts';
   else if (!st.lastSuccessAt) stale.push('never_succeeded');
   else if (age(st.lastSuccessAt) > maxIdleMs) {
     if (age(st.lastAttemptAt) <= maxIdleMs && st.lastAttemptAt > st.lastSuccessAt) stale.push('success_too_old');
