@@ -131,12 +131,14 @@ function aba(d) {
 
 // Label sets (verifier's own wording; broader than the detector's). Bare everyday words ('group', 'policy', 'dan')
 // are not labels: 'Group No.' and 'Policy #' are.
+// 'Member' is a label in every layout ('MEMBER' over its value, 'Member - W123', 'Member XYZ123'), except the two
+// benign phrases 'Member Since 2019' and 'being a member' (after 'a'/'an' only before ':', '#', id/no/number or a digit).
 const L = {
   ssn: /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss\s*#|soc\.?\s*sec|itin|tin|social\s+security(?:\s+(?:number|no\.?|#))?|social(?=[ \t]*[:#])|taxpayer\s+id\w*|tax[ \t]*id(?:entification)?(?:[ \t]*(?:number|no\.?|#))?)(?![a-z])/gi,
   routing: /(?<![A-Za-z])(?:r[o0]uting|rtn|aba|transit)(?![a-z])/gi,
   bank_account: /(?<![A-Za-z])(?:acc[o0]unt|acct|a\/c)(?![a-z])/gi,
   dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day|dt)|b[ -]?day|born)(?![a-z])/gi,
-  medical_id: /(?<![A-Za-z])(?:member(?=[ \t]*(?:[:#]|(?:id|no|number)(?![a-z])|\d))|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
+  medical_id: /(?<![A-Za-z])(?:(?<!(?<![A-Za-z])an?[ \t]+)member(?![ \t]+since(?![a-z])(?![ \t]*[:#]))|(?<=(?<![A-Za-z])an?[ \t]+)member(?=[ \t]*(?:[:#]|(?:id|no|number)(?![a-z])|\d))|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
   passport: /(?<![A-Za-z])pass?p?ort(?![a-z])/gi,
   dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dln|dl|cdl(?=\s*(?:#|:|no\b|number|(?:licen[cs]e\s+)?[A-Za-z]{0,2}\d))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
@@ -253,10 +255,11 @@ export function findPrivateValues(text, again = true) {
       const gl = groups[g].d.length;
       // card-shaped starts: a 4-digit group, one unbroken 13-19 digit group, or (only with plain-space separators,
       // never dashes: order numbers like 112-3456789-1234567 stay out) any group of 4+ digits.
-      // odd starts (a 5- to 15-digit group, then ONE space: '41111 11111 111111', '41111111 11111111',
+      // odd starts (a 5- to 12-digit group, then ONE space: '41111 11111 111111', '41111111 11111111',
       // '4111111111 111111') only when every group in the span has 4+ digits — phones, UPCs and order numbers followed
-      // by short numbers stay out.
-      const oddStart = gl >= 5 && gl <= 15 && g + 1 < groups.length && sepAfter(g) === ' ';
+      // by short numbers stay out. A 13-15 digit group is a card start on its own ('378282246310005 0126': an Amex and
+      // its expiry), never an odd start.
+      const oddStart = gl >= 5 && gl <= 12 && g + 1 < groups.length && sepAfter(g) === ' ';
       if (gl !== 4 && (gl < 13 || gl > 19) && !oddStart) continue;
       let d = '';
       let odd = false; // a long or non-space separator between groups: then only 4-4-4-4 / 4-6-5 shapes count
@@ -277,7 +280,7 @@ export function findPrivateValues(text, again = true) {
         // OCR-damaged card ('4111-1111-1111.1111') and count.
         if ([...seps].some((x) => /[./~]/.test(x)) && seps.size > 1 && [...seps].some((x) => /^ +$/.test(x))) continue;
         if (oddStart && spanGroups.some((x) => x.d.length < 4)) continue;
-        // the wider starts (7-11, 13-15 digits) only at 16 digits: a 10-digit phone + a 5-digit number (15) passes
+        // the wider starts (7-11 digits) only at 16 digits: a 10-digit phone + a 5-digit number (15) passes
         // Luhn one time in ten
         if (oddStart && ![5, 6, 12].includes(gl) && d.length !== 16) continue;
         add('card', d);
@@ -325,6 +328,7 @@ const SUFFIXES = ['st', 'street', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulev
 const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b|(?<![A-Za-z])(?:p\\.?[ ]?o\\.?[ ]?box|post\\s+office\\s+box)[ ]*#?[ ]*\\d{1,8}(?!\\d)`, 'i');
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
 const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
+const LEGAL_ENTITY_END = /(?<![A-Za-z])(?:llc|l\.l\.c\.?|inc\.?|corp\.?|corporation|ltd\.?|llp|pllc)[ ,]*$/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
 const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
 const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
@@ -346,9 +350,10 @@ export function hasPersonStreetLine(text) {
       if (!sm) continue;
       const near = [...lines.slice(Math.max(0, li - 2), li), ...segs.slice(0, si)];
       if (near.some((l) => PERSON.test(l)) || PERSON.test(segs[si])) return true;
-      // the business's own name on the same segment, before the street ('Acme Hardware LLC 100 Industrial Way');
-      // the street's own words never count ('42 Market St')
-      if (BUSINESS.test(segs[si].slice(0, sm.index))) continue;
+      // the business's own name on the same segment, ending in a legal-entity token right before the street
+      // ('Acme Hardware LLC 100 Industrial Way'). Any other business word there may follow a person's name ('Jane Smith
+      // Health Center 100 Main St', 'Bob Smith Co 12 Oak Ave') and does not count; nor do the street's own words.
+      if (LEGAL_ENTITY_END.test(segs[si].slice(0, sm.index))) continue;
       const prev = si > 0 ? segs[si - 1] : li > 0 ? lines[li - 1] : '';
       if (BUSINESS.test(prev)) continue;
       // Header zone (the first three lines): business evidence anywhere above — store numbers, phones and URLs count
