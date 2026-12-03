@@ -53,14 +53,15 @@ describe.skipIf(!canBuild)('r2 integration: the real Vision CLI', () => {
 describe('r2: content problems are not engine failures', () => {
   it('a document whose every page is blank is held as blank_document; it does not count toward stale', async () => {
     resetLocalOcrStats();
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [] }, { page: 2, lines: [{ text: '  ' }] }] });
+    // #3552: an empty page counts as blank only when the CLI measured it near-uniform (blank: true)
+    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, blank: true, lines: [] }, { page: 2, blank: true, lines: [{ text: '  ' }] }] });
     expect(await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) })).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
     const h = localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe });
     expect(h.last_failure).toBe('blank_document');
     expect(h.consecutive_failures).toBe(0);
   });
   it('one blank page among text pages is skipped, not held', async () => {
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }, { page: 2, lines: [] }] });
+    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }, { page: 2, blank: true, lines: [] }] }); // #3552: blank flag
     const r = await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) });
     expect(r.ok).toBe(true);
     expect(r.pages.map((p) => p.page)).toEqual([1]);
@@ -75,17 +76,18 @@ describe('r2: content problems are not engine failures', () => {
 });
 
 describe('r2: health — never succeeded, or too long ago, is never ok (Rule 13)', () => {
-  it('no success recorded in this process -> stale/never_succeeded', () => {
+  // #3552 (r3 NIT): quiet time is 'idle' — never ok, but not a stale alarm; real failures still turn stale
+  it('no attempt recorded -> idle/no_attempts (never ok)', () => {
     resetLocalOcrStats();
     const h = localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe });
-    expect(h.status).toBe('stale');
-    expect(h.checks.map((c) => c.id)).toContain('never_succeeded');
+    expect(h.status).toBe('idle');
+    expect(h.checks.map((c) => c.id)).toContain('no_attempts');
   });
-  it('last success older than maxSuccessAgeMs -> stale/success_too_old', () => {
+  it('last attempt older than maxIdleMs -> idle/no_recent_attempts (never ok)', () => {
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
     const h = localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe, stats: { lastSuccessAt: old, consecutiveFailures: 0 } });
-    expect(h.status).toBe('stale');
-    expect(h.checks.map((c) => c.id)).toContain('success_too_old');
+    expect(h.status).toBe('idle');
+    expect(h.checks.map((c) => c.id)).toContain('no_recent_attempts');
   });
   it('a recent success, an executable CLI and a matching build -> ok', () => {
     const h = localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe, stats: { lastSuccessAt: new Date().toISOString(), consecutiveFailures: 0 } });

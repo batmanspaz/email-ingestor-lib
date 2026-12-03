@@ -51,8 +51,11 @@ const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 /** Strict structural check of the CLI's JSON; returns the normalised pages or null. */
 function validate(j) {
   if (!j || typeof j !== 'object' || j.engine !== 'vision' || !Array.isArray(j.pages) || !j.pages.length) return null;
-  // returns the pages that carry text (possibly none); null only for a structurally invalid document
+  // returns {pages (those with text), skipped (blank page numbers), unreadable (true when an empty page is not blank)};
+  // null only for a structurally invalid document
   const pages = [];
+  const skipped = [];
+  let unreadable = false;
   for (const p of j.pages) {
     if (!p || !Number.isInteger(p.page) || p.page < 1 || !Array.isArray(p.lines)) return null;
     const lines = [];
@@ -68,13 +71,18 @@ function validate(j) {
       }
       lines.push(line);
     }
-    if (!lines.some((l) => l.text.trim())) continue; // a blank page (a duplex back side) is skipped; see runLocalOcr
+    if (!lines.some((l) => l.text.trim())) {
+      // skipped only when the CLI measured the page image as near-uniform (a duplex back); any other empty page had
+      // ink the engine could not read (faint, handwritten) and holds the document — never a silent drop
+      if (p.blank === true) skipped.push(p.page); else unreadable = true;
+      continue;
+    }
     const page = { page: p.page, lines };
     if (isNum(p.width)) page.width = p.width;
     if (isNum(p.height)) page.height = p.height;
     pages.push(page);
   }
-  return pages;
+  return { pages, skipped, unreadable };
 }
 
 /** Default spawner: resolves {code, stdout, stderr}; rejects on spawn error or timeout (child killed). */
@@ -123,15 +131,42 @@ const HELD = Object.freeze({ ok: false, held: true, reason: 'vision_unavailable'
 
 // Process-wide run stats for health (Rule 13). Cause codes only — never document text, paths or stderr.
 // Read health in the process that runs the pipeline (the stats are not persisted; a fresh process is 'never_succeeded').
-const STATS = { lastSuccessAt: null, lastFailure: null, consecutiveFailures: 0 };
-export function resetLocalOcrStats() { STATS.lastSuccessAt = null; STATS.lastFailure = null; STATS.consecutiveFailures = 0; }
-// Content causes say something about the INPUT (a locked PDF, a blank or sideways scan), not the engine: they are
-// recorded but never count toward staleness, so one bad attachment cannot raise an engine-down alarm.
-const CONTENT_CAUSES = new Set(['encrypted', 'blank_document', 'sideways_page']);
+// Run stats for health (Rule 13). Cause codes and timestamps only — never document text, paths or stderr. Kept in this
+// process and, when a state file is configured (deps.stateFile / PII_LOCAL_OCR_STATE_FILE), persisted so a per-run
+// process (Intake consume) and a separate health reporter see the same history.
+const FRESH = () => ({ lastSuccessAt: null, lastAttemptAt: null, lastFailure: null, consecutiveFailures: 0, consecutiveContentFailures: 0 });
+const STATS = FRESH();
+export function resetLocalOcrStats() { Object.assign(STATS, FRESH()); }
+// Content causes say something about the INPUT (a locked PDF, a blank, sideways or unreadable page), not the engine:
+// one does not raise an engine alarm, but a streak of them with no success in between does (an engine returning no
+// text looks exactly like that).
+const CONTENT_CAUSES = new Set(['encrypted', 'blank_document', 'sideways_page', 'unreadable_page']);
 const EXIT_CAUSE = { 7: 'encrypted', 8: 'sideways_page' };
+export const CONTENT_STREAK_STALE = 5;
+let stateFile = null;
+function readState(file) {
+  try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { ...FRESH(), ...Object.fromEntries(Object.keys(FRESH()).map((k) => [k, j[k] ?? FRESH()[k]])) }; } catch { return null; }
+}
+function persist() {
+  if (!stateFile) return;
+  try {
+    const tmp = `${stateFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(STATS), { mode: 0o600 });
+    fs.renameSync(tmp, stateFile);
+  } catch { /* health must never break OCR */ }
+}
+function useStateFile(file) {
+  if (!file || file === stateFile) return;
+  stateFile = file;
+  const prev = readState(file);
+  if (prev && (!STATS.lastAttemptAt || (prev.lastAttemptAt && prev.lastAttemptAt > STATS.lastAttemptAt))) Object.assign(STATS, prev);
+}
 function held(cause) {
   STATS.lastFailure = cause;
-  if (!CONTENT_CAUSES.has(cause)) STATS.consecutiveFailures += 1;
+  STATS.lastAttemptAt = new Date().toISOString();
+  if (CONTENT_CAUSES.has(cause)) STATS.consecutiveContentFailures += 1;
+  else STATS.consecutiveFailures += 1;
+  persist();
   return { ...HELD };
 }
 
@@ -146,6 +181,7 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
   const cliPath = deps.cliPath ?? process.env.PII_VISION_OCR_CLI;
   const timeout = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) return { ...HELD }; // a caller error, not an OCR failure
+  useStateFile(deps.stateFile ?? process.env.PII_LOCAL_OCR_STATE_FILE);
   if (!cliPath) return held('cli_unset');
   try {
     const argv = ['-p', DENY_NET, cliPath, '--kind', kind === 'image' ? 'image' : 'pdf'];
@@ -154,15 +190,19 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
     if (!r || r.code !== 0 || typeof r.stdout !== 'string') return held('exit_nonzero');
     let j;
     try { j = JSON.parse(r.stdout); } catch { return held('bad_json'); }
-    const pages = validate(j);
-    if (!pages) return held('schema_invalid');
+    const v = validate(j);
+    if (!v) return held('schema_invalid');
+    if (v.unreadable) return held('unreadable_page');
+    const { pages, skipped } = v;
     if (!pages.length) return held('blank_document'); // every page blank: nothing to read is never a success
     let osBuild = null;
     try { osBuild = await (deps.osBuild ?? defaultOsBuild)(); } catch { osBuild = null; }
     const text = pages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\f');
-    STATS.lastSuccessAt = new Date().toISOString();
+    STATS.lastSuccessAt = STATS.lastAttemptAt = new Date().toISOString();
     STATS.consecutiveFailures = 0;
-    return { ok: true, engine: 'vision', text, pages, osBuild };
+    STATS.consecutiveContentFailures = 0;
+    persist();
+    return { ok: true, engine: 'vision', text, pages, osBuild, page_count: j.pages.length, skipped_pages: skipped };
   } catch (e) {
     return held(e?.code === 'ETIMEDOUT' ? 'timeout' : e?.code === 'ENOENT' ? 'spawn_enoent' : e?.name === 'AbortError' ? 'aborted' : 'spawn_error');
   }
@@ -171,15 +211,16 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
 /**
  * Health per the Telemetry & Health Standard. Missing is never healthy:
  *   unavailable — the CLI is unset, missing or not executable (every document would be HELD);
- *   stale       — engine failures since the last success, no success in this process yet (never_succeeded), or the
- *                 last success is older than maxSuccessAgeMs (success_too_old). Content causes (encrypted,
- *                 blank_document, sideways_page) are reported as last_failure but never make the module stale;
+ *   stale       — engine failures since the last success (failing_since_last_success), or a streak of
+ *                 CONTENT_STREAK_STALE content-cause holds with no success between (content_failures_without_success);
+ *   idle        — no OCR attempted (in this process or the state file), or none within maxIdleMs: not a fault, not ok;
  *   degraded    — this OS build is not the one the benchmark ran on (or none is recorded);
- *   ok          — otherwise.
- * Stats live in this process: read health where the pipeline runs (or pass `stats`).
+ *   ok          — the last attempt succeeded recently and the build matches.
+ * Pass the same stateFile the pipeline uses to read health from another process (or pass `stats`).
  */
-export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.env.PII_VISION_OCR_CLI, stats = STATS, maxSuccessAgeMs = 86_400_000, now = Date.now() } = {}) {
-  const st = { ...STATS, ...(stats ?? {}) };
+export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.env.PII_VISION_OCR_CLI, stats, stateFile: file = process.env.PII_LOCAL_OCR_STATE_FILE, maxIdleMs = 86_400_000, now = Date.now() } = {}) {
+  const st = { ...FRESH(), ...(stats ?? (file && readState(file)) ?? STATS) };
+  if (stats && !stats.lastAttemptAt) st.lastAttemptAt = stats.lastSuccessAt ?? null;
   const checks = [];
   let status = 'ok';
   if (!cliPath) checks.push({ id: 'cli_unset', ok: false });
@@ -190,15 +231,17 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
   if (checks.length) status = 'unavailable';
   const stale = [];
   if (st.consecutiveFailures > 0) stale.push('failing_since_last_success');
-  if (!st.lastSuccessAt) stale.push('never_succeeded');
-  else if (now - Date.parse(st.lastSuccessAt) > maxSuccessAgeMs) stale.push('success_too_old');
+  if (st.consecutiveContentFailures >= CONTENT_STREAK_STALE) stale.push('content_failures_without_success');
   for (const id of stale) checks.push({ id, ok: false });
   if (stale.length && status === 'ok') status = 'stale';
+  if (!st.lastAttemptAt) { checks.push({ id: 'no_attempts', ok: false }); if (status === 'ok') status = 'idle'; }
+  else if (now - Date.parse(st.lastAttemptAt) > maxIdleMs) { checks.push({ id: 'no_recent_attempts', ok: false }); if (status === 'ok') status = 'idle'; }
   if (!benchmarkOsBuild) checks.push({ id: 'never_benchmarked', ok: false });
   else if (osBuild !== benchmarkOsBuild) checks.push({ id: 'os_build_changed', ok: false });
   if (status === 'ok' && checks.length) status = 'degraded';
   return {
     module: 'local-ocr', status, checks, os_build: osBuild ?? null,
-    last_success_at: st.lastSuccessAt ?? null, last_failure: st.lastFailure ?? null, consecutive_failures: st.consecutiveFailures ?? 0,
+    last_success_at: st.lastSuccessAt ?? null, last_attempt_at: st.lastAttemptAt ?? null, last_failure: st.lastFailure ?? null,
+    consecutive_failures: st.consecutiveFailures ?? 0, consecutive_content_failures: st.consecutiveContentFailures ?? 0,
   };
 }

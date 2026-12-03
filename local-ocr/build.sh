@@ -4,7 +4,10 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$here/bin"
-swiftc -O -o "$here/bin/intake-vision-ocr" "$here/vision-ocr.swift"
-chmod 0755 "$here/bin/intake-vision-ocr"
+# build to a temp name, then rename: a concurrent build (parallel test files) never leaves a half-written binary
+tmp="$here/bin/.intake-vision-ocr.$$"
+swiftc -O -o "$tmp" "$here/vision-ocr.swift"
+chmod 0755 "$tmp"
+mv -f "$tmp" "$here/bin/intake-vision-ocr"
 shasum -a 256 "$here/bin/intake-vision-ocr"
 echo "built for macOS build $(sw_vers -buildVersion)"

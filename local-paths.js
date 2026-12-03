@@ -17,6 +17,14 @@ const CLOUD_ROOTS = [['Library', 'Mobile Documents'], ['Library', 'CloudStorage'
 // Absolute roots: network and removable volumes.
 const ABS_ROOTS = ['/Volumes', '/Network'];
 
+// realpath does not collapse the APFS firmlink: /System/Volumes/Data/Users/x is /Users/x. Every path compared here —
+// the folder, the home and each allowed base — goes through this, so no side can carry the prefix alone.
+const FIRMLINK = '/System/Volumes/Data';
+function unfirm(p) {
+  const s = String(p);
+  return s.toLowerCase().startsWith(FIRMLINK.toLowerCase() + '/') ? s.slice(FIRMLINK.length) : s;
+}
+
 function fail(code, message) {
   const e = new Error(message);
   e.code = code;
@@ -40,17 +48,15 @@ export function assertLocalOnlyDir(dir, { home = os.homedir(), allowedBases } = 
   }
   if (!fs.statSync(real).isDirectory()) throw fail('E_NOT_A_DIR', 'local-only folder is not a directory');
   let realHome;
-  try { realHome = fs.realpathSync(home); } catch { realHome = path.resolve(home); }
-  // realpath does not collapse the APFS firmlink: /System/Volumes/Data/Users/x is /Users/x. Compare without it.
-  const FIRMLINK = '/System/Volumes/Data';
-  if (real.toLowerCase().startsWith(FIRMLINK.toLowerCase() + '/')) real = real.slice(FIRMLINK.length);
+  try { realHome = unfirm(fs.realpathSync(home)); } catch { realHome = unfirm(path.resolve(home)); }
+  real = unfirm(real);
   const lower = real.toLowerCase(); // APFS is case-insensitive by default
   const under = (root) => { const r = root.toLowerCase(); return lower === r || lower.startsWith(r.endsWith(path.sep) ? r : r + path.sep); };
   for (const root of ABS_ROOTS) {
     if (under(root)) throw fail('E_CLOUD_SYNCED_DIR', 'folder is on a network or removable volume; choose a local-only folder');
   }
   for (const parts of CLOUD_ROOTS) {
-    for (const base of new Set([realHome, path.resolve(home)])) {
+    for (const base of new Set([realHome, unfirm(path.resolve(home))])) {
       const root = path.join(base, ...parts).toLowerCase();
       if (lower === root || lower.startsWith(root + path.sep)) {
         throw fail('E_CLOUD_SYNCED_DIR', 'folder syncs to a cloud service; choose a local-only folder');
@@ -58,7 +64,7 @@ export function assertLocalOnlyDir(dir, { home = os.homedir(), allowedBases } = 
     }
   }
   if (allowedBases !== undefined) {
-    const ok = (allowedBases ?? []).some((b) => { let rb; try { rb = fs.realpathSync(b); } catch { return false; } return under(rb); });
+    const ok = (allowedBases ?? []).some((b) => { let rb; try { rb = unfirm(fs.realpathSync(b)); } catch { return false; } return under(rb); });
     if (!ok) throw fail('E_NOT_ALLOWED_DIR', 'folder is outside the allowed local folders');
   }
   return real;
