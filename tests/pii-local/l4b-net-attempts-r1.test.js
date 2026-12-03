@@ -26,36 +26,33 @@ describe('r1 FIX-FIRST: coalesced duplicate-report lines count', () => {
   ])('"%s Sandbox: llama-server(P) deny(1) network-outbound" counts %i', async (prefix, n) => {
     const { checkSandboxViolations } = await model();
     const out = ndjson(line(`${prefix} ${msg('llama-server', 4242)}`), trailer(1));
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: n });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: n });
   });
   it('a coalesced line plus a full report add up', async () => {
     const { checkSandboxViolations } = await model();
     const out = ndjson(line(msg('llama-server', 4242)), line(`3 duplicate reports for ${msg('llama-server', 4242)}`), trailer(2));
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 4 });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 4 });
   });
   it('a coalesced NON-network deny still does not count', async () => {
     const { checkSandboxViolations } = await model();
     const out = ndjson(line(`5 duplicate reports for Sandbox: llama-server(4242) deny(1) file-read-data /x/networkextension.plist`), trailer(1));
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 0 });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 0 });
   });
 });
 
-describe('r1 SHOULD: a reused pid that belongs to another process does not count', () => {
-  it('the process name must be the server\'s (default llama-server)', async () => {
+// r2 (lib#126 @ 7e359be, FIX-FIRST): the round-1 process-name filter failed open. A compromised server can exec curl
+// or nc under the same pid, and the kernel then logs THAT name. ANY network deny on an in-scope pid counts, whatever
+// the logged name; pid-reuse false positives fail safe, and per-window scoping keeps them rare.
+describe('r2: any network deny on an in-scope pid counts, whatever the logged name', () => {
+  it('MUST COUNT: another name on our pid (exec\'d curl / nc, or a reused pid) counts', async () => {
     const { checkSandboxViolations } = await model();
-    const out = ndjson(line(msg('WeatherWidget', 4242)), line(`2 duplicate reports for ${msg('WeatherWidget', 4242)}`), line(msg('llama-server', 4242)), trailer(3));
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 1 });
+    const out = ndjson(line(msg('WeatherWidget', 4242)), line(`2 duplicate reports for ${msg('curl', 4242)}`), line(msg('llama-server', 4242)), line(msg('nc', 4242)), trailer(4));
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 5 });
   });
-  it('processName is configurable; a kernel-truncated name (15+ chars, prefix of the expected one) still counts', async () => {
+  it('a processName argument cannot filter lines out (there is no name filter)', async () => {
     const { checkSandboxViolations } = await model();
-    const out = ndjson(line(msg('my-llama-server-', 4242)), line(msg('my-llama-server-build', 4242)), trailer(2));
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], processName: 'my-llama-server-build', logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 2 });
-  });
-  it('a bad processName -> net_check_unavailable', async () => {
-    const { checkSandboxViolations } = await model();
-    for (const processName of ['', 'a"b', 42]) {
-      expect(await checkSandboxViolations({ since: SINCE, pids: [4242], processName, logShow: vi.fn() })).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
-    }
+    const out = ndjson(line(msg('curl', 4242)), trailer(1));
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], processName: 'llama-server', logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 1 });
   });
 });
 
@@ -80,9 +77,10 @@ describe('r1 NIT: settleMs waits before reading the log (Sandbox reporting is de
 
 // ── manager: per-window pid scope, name from the binary ─────────────────────────────────────────────
 function fakeChild(pid) {
-  const c = { killed: false, pid };
-  c.kill = vi.fn(() => { c.killed = true; return true; });
-  c.once = vi.fn(); c.on = vi.fn();
+  const c = { killed: false, pid, handlers: [] };
+  c.on = vi.fn((ev, fn) => { if (ev === 'exit') c.handlers.push(fn); });
+  c.once = c.on;
+  c.kill = vi.fn(() => { if (!c.killed) { c.killed = true; setTimeout(() => c.handlers.forEach((fn) => fn(0)), 1); } return true; });
   return c;
 }
 async function manager(pids, binary = '/opt/homebrew/bin/llama-server') {
@@ -107,11 +105,11 @@ describe('r1 SHOULD: the manager scopes pids per window', () => {
     const { mgr, cleanup } = await manager([620, 4343]);
     await mgr.start();
     await mgr.stop();
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => ndjson(trailer(0))) });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => ndjson(trailer(0))) });
     await mgr.start(); // window 2: new pid
     await mgr.stop();
     const logShow = vi.fn(async () => ndjson(line(msg('llama-server', 620)), trailer(1))); // 620 reused by someone else
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow })).toEqual({ ok: true, count: 0 });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow })).toEqual({ ok: true, count: 0 });
     const argv = logShow.mock.calls[0][0].join(' ');
     expect(argv).toContain('(4343)');
     expect(argv).not.toContain('(620)');
@@ -121,9 +119,9 @@ describe('r1 SHOULD: the manager scopes pids per window', () => {
   it('a server still running at scan time stays in scope for the next window', async () => {
     const { mgr, cleanup } = await manager([4242]);
     await mgr.start();
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => ndjson(trailer(0))) });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => ndjson(trailer(0))) });
     const logShow = vi.fn(async () => ndjson(line(msg('llama-server', 4242)), trailer(1)));
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow })).toEqual({ ok: true, count: 1 });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow })).toEqual({ ok: true, count: 1 });
     await mgr.stop();
     cleanup();
   });
@@ -131,17 +129,17 @@ describe('r1 SHOULD: the manager scopes pids per window', () => {
     const { mgr, cleanup } = await manager([4242]);
     await mgr.start();
     await mgr.stop();
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => 'garbage') });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => 'garbage') });
     const logShow = vi.fn(async () => ndjson(trailer(0)));
-    await mgr.checkNetAttempts({ since: SINCE, logShow });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow });
     expect(logShow.mock.calls[0][0].join(' ')).toContain('(4242)');
     cleanup();
   });
-  it('the expected process name is the binary\'s name (another name on our pid does not count)', async () => {
+  it('MUST COUNT (r2): another logged name on our pid counts in the manager too', async () => {
     const { mgr, cleanup } = await manager([4242], '/usr/local/bin/llama-server');
     await mgr.start();
     const out = ndjson(line(msg('llama-server', 4242)), line(msg('WeatherWidget', 4242)), trailer(2));
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 1 });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => out) })).toEqual({ ok: true, count: 2 });
     await mgr.stop();
     cleanup();
   });

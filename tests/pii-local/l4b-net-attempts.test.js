@@ -39,27 +39,27 @@ describe('L4b.4 checkSandboxViolations: count only, scoped to the window pids', 
       trailer(6),
     );
     const logShow = vi.fn(async () => out);
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], logShow })).toEqual({ ok: true, count: 3 });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow })).toEqual({ ok: true, count: 3 });
   });
   it('several pids in one window are all counted', async () => {
     const { checkSandboxViolations } = await model();
     const logShow = vi.fn(async () => ndjson(deny(4242), deny(4343), trailer(2)));
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242, 4343], logShow })).toEqual({ ok: true, count: 2 });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242, 4343], logShow })).toEqual({ ok: true, count: 2 });
   });
   it('a clean window is {ok:true, count:0}', async () => {
     const { checkSandboxViolations } = await model();
-    expect(await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => ndjson(trailer(0))) })).toEqual({ ok: true, count: 0 });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => ndjson(trailer(0))) })).toEqual({ ok: true, count: 0 });
   });
   it('no server ran in the window (no pids): count 0 without reading the log', async () => {
     const { checkSandboxViolations } = await model();
     const logShow = vi.fn();
-    expect(await checkSandboxViolations({ since: SINCE, pids: [], logShow })).toEqual({ ok: true, count: 0 });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [], logShow })).toEqual({ ok: true, count: 0 });
     expect(logShow).not.toHaveBeenCalled();
   });
   it('runs `log show --style ndjson --start <local time> --predicate <Sandbox deny network, pid-scoped>`', async () => {
     const { checkSandboxViolations } = await model();
     const logShow = vi.fn(async () => ndjson(trailer(0)));
-    await checkSandboxViolations({ since: SINCE, pids: [4242, 4343], logShow });
+    await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242, 4343], logShow });
     const [argv] = logShow.mock.calls[0];
     expect(argv.slice(0, 3)).toEqual(['show', '--style', 'ndjson']);
     const start = argv[argv.indexOf('--start') + 1];
@@ -74,7 +74,7 @@ describe('L4b.4 checkSandboxViolations: count only, scoped to the window pids', 
   });
   it('the message text is never kept: the result is exactly {ok, count}', async () => {
     const { checkSandboxViolations } = await model();
-    const r = await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => ndjson(deny(4242), trailer(1))) });
+    const r = await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => ndjson(deny(4242), trailer(1))) });
     expect(Object.keys(r).sort()).toEqual(['count', 'ok']);
     expect(JSON.stringify(r)).not.toContain(SECRET);
   });
@@ -85,12 +85,12 @@ describe('L4b.4 checkSandboxViolations: count only, scoped to the window pids', 
     ['a JSON array instead of ndjson', JSON.stringify([JSON.parse(deny(4242))])],
   ])('parse failure (%s) -> net_check_unavailable, never ok', async (_n, out) => {
     const { checkSandboxViolations } = await model();
-    const r = await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => out) });
+    const r = await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => out) });
     expect(r).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
   });
   it('logShow throwing (log(1) missing, timeout) -> net_check_unavailable', async () => {
     const { checkSandboxViolations } = await model();
-    const r = await checkSandboxViolations({ since: SINCE, pids: [4242], logShow: vi.fn(async () => { throw new Error(`boom ${SECRET}`); }) });
+    const r = await checkSandboxViolations({ since: SINCE, settleMs: 0, pids: [4242], logShow: vi.fn(async () => { throw new Error(`boom ${SECRET}`); }) });
     expect(r).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
   });
   it.each([[undefined], ['not a date'], [Number.NaN], [new Date('x')]])('a bad window start (%s) -> net_check_unavailable, log not read', async (since) => {
@@ -102,7 +102,7 @@ describe('L4b.4 checkSandboxViolations: count only, scoped to the window pids', 
   it.each([[['4242; rm']], [[0]], [[-1]], [[1.5]], ['4242']])('bad pids (%j) -> net_check_unavailable (nothing unvalidated reaches the predicate)', async (pids) => {
     const { checkSandboxViolations } = await model();
     const logShow = vi.fn();
-    expect(await checkSandboxViolations({ since: SINCE, pids, logShow })).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
+    expect(await checkSandboxViolations({ since: SINCE, settleMs: 0, pids, logShow })).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
     expect(logShow).not.toHaveBeenCalled();
   });
 });
@@ -140,7 +140,7 @@ describe('L4b.4 manager: checkNetAttempts + health.net_attempts', () => {
     await mgr.start();
     await mgr.stop();
     const logShow = vi.fn(async () => ndjson(trailer(0)));
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow })).toEqual({ ok: true, count: 0 });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow })).toEqual({ ok: true, count: 0 });
     expect(logShow.mock.calls[0][0].join(' ')).toContain('(4242)');
     const h = mgr.health();
     expect(h.net_attempts).toBe(0);
@@ -150,12 +150,12 @@ describe('L4b.4 manager: checkNetAttempts + health.net_attempts', () => {
   it('net_attempts > 0 -> status failed with check net_attempts, and it stays failed (a later clean scan never erases it)', async () => {
     const { mgr, m } = await manager();
     await mgr.start();
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => ndjson(deny(4242), deny(4242), trailer(2))) })).toEqual({ ok: true, count: 2 });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => ndjson(deny(4242), deny(4242), trailer(2))) })).toEqual({ ok: true, count: 2 });
     let h = mgr.health();
     expect(h).toMatchObject({ module: 'pii-local-model', status: 'failed', net_attempts: 2 });
     expect(h.checks.filter((c) => !c.ok).map((c) => c.id)).toContain('net_attempts');
     expect(JSON.stringify(h)).not.toContain(SECRET);
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => ndjson(trailer(0))) });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => ndjson(trailer(0))) });
     h = mgr.health();
     expect(h).toMatchObject({ status: 'failed', net_attempts: 2 });
     fs.rmSync(m.dir, { recursive: true, force: true });
@@ -164,11 +164,11 @@ describe('L4b.4 manager: checkNetAttempts + health.net_attempts', () => {
     const { mgr, m } = await manager();
     await mgr.start();
     expect(mgr.health().status).toBe('ok');
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => 'garbage') })).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => 'garbage') })).toEqual({ ok: false, reason: 'net_check_unavailable', count: null });
     let h = mgr.health();
     expect(h.status).toBe('degraded');
     expect(h.checks.filter((c) => !c.ok).map((c) => c.id)).toContain('net_check_unavailable');
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => ndjson(trailer(0))) });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => ndjson(trailer(0))) });
     h = mgr.health();
     expect(h.status).toBe('degraded');
     fs.rmSync(m.dir, { recursive: true, force: true });
@@ -176,8 +176,8 @@ describe('L4b.4 manager: checkNetAttempts + health.net_attempts', () => {
   it('attempts outrank an unavailable scan: failed, not degraded', async () => {
     const { mgr, m } = await manager();
     await mgr.start();
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => 'garbage') });
-    await mgr.checkNetAttempts({ since: SINCE, logShow: vi.fn(async () => ndjson(deny(4242), trailer(1))) });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => 'garbage') });
+    await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow: vi.fn(async () => ndjson(deny(4242), trailer(1))) });
     expect(mgr.health()).toMatchObject({ status: 'failed', net_attempts: 1 });
     fs.rmSync(m.dir, { recursive: true, force: true });
   });
@@ -187,7 +187,7 @@ describe('L4b.4 manager: checkNetAttempts + health.net_attempts', () => {
     await mgr.stop();
     await mgr.start();
     const logShow = vi.fn(async () => ndjson(deny(4343), trailer(1)));
-    expect(await mgr.checkNetAttempts({ since: SINCE, logShow })).toEqual({ ok: true, count: 1 });
+    expect(await mgr.checkNetAttempts({ since: SINCE, settleMs: 0, logShow })).toEqual({ ok: true, count: 1 });
     const argv = logShow.mock.calls[0][0].join(' ');
     expect(argv).toContain('(4242)');
     expect(argv).toContain('(4343)');
