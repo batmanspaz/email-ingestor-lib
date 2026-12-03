@@ -60,3 +60,20 @@ stored = img.transpose(Image.Transpose.ROTATE_90)  # orientation 6 = displayed a
 exif = Image.Exif(); exif[0x0112] = 6
 stored.save(os.path.join(HERE, 'exif6.jpg'), quality=90, exif=exif.tobytes())
 print('ok')
+
+# r2 (lib#115 round 3): small labels beside larger bold values on one baseline (statement style).
+def label_value(c):
+    c.setFont('Helvetica-Bold', 14); c.drawString(72, H - 60, 'EXAMPLE CREDIT UNION')
+    rows = [('Account number', '4455667788', 9, 16), ('Date of birth', '01/02/1970', 8, 18), ('Routing number', '021000021', 8, 22), ('Member no', '77665544', 7, 20)]
+    for i, (lab, val, ls, vs) in enumerate(rows):
+        y = H - 130 - i * 40
+        c.setFont('Helvetica', ls); c.drawString(72, y, lab)
+        c.setFont('Helvetica-Bold', vs); c.drawString(300, y, val)
+write('label-value.pdf', pdf(label_value))
+
+# a two-page duplex scan whose back page is blank
+bb = io.BytesIO(); c = canvas.Canvas(bb, pagesize=letter); letter_body(c); c.showPage(); c.showPage(); c.save()
+write('duplex-blank-back.pdf', bb.getvalue())
+
+# a sideways scan with NO /Rotate and NO EXIF (fed sideways, or EXIF stripped)
+Image.open(os.path.join(HERE, 'upright.jpg')).transpose(Image.Transpose.ROTATE_90).save(os.path.join(HERE, 'sideways-noexif.jpg'), quality=90)

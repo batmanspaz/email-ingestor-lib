@@ -51,8 +51,9 @@ describe.skipIf(!canBuild)('r1 integration: the real Vision CLI on synthetic doc
 });
 
 describe('r1: the wrapper never reports an empty page as a success', () => {
-  it('a page with zero lines -> held', async () => {
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }, { page: 2, lines: [] }] });
+  // revised in r2: one blank page (a duplex back side) is skipped; a document with NO text page is held
+  it('a document whose only page has zero lines -> held', async () => {
+    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [] }] });
     const r = await runLocalOcr(Buffer.from('x'), { deps: { execFile: vi.fn(async () => ({ code: 0, stdout: out })), cliPath: '/x', osBuild: async () => 'b' } });
     expect(r).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
   });
@@ -72,7 +73,7 @@ describe('r1: health reflects whether OCR can actually run (Rule 13: missing is 
   });
   it('ok with an executable CLI and a matching build', () => {
     resetLocalOcrStats();
-    expect(localOcrHealth({ osBuild: '25G83', benchmarkOsBuild: '25G83', cliPath: exe }).status).toBe('ok');
+    expect(localOcrHealth({ osBuild: '25G83', benchmarkOsBuild: '25G83', cliPath: exe, stats: { lastSuccessAt: new Date().toISOString(), consecutiveFailures: 0 } }).status).toBe('ok');
   });
   it('every run failing since the last success -> stale, with a failure cause code and no document text', async () => {
     resetLocalOcrStats();

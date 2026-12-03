@@ -41,6 +41,9 @@ export function assertLocalOnlyDir(dir, { home = os.homedir(), allowedBases } = 
   if (!fs.statSync(real).isDirectory()) throw fail('E_NOT_A_DIR', 'local-only folder is not a directory');
   let realHome;
   try { realHome = fs.realpathSync(home); } catch { realHome = path.resolve(home); }
+  // realpath does not collapse the APFS firmlink: /System/Volumes/Data/Users/x is /Users/x. Compare without it.
+  const FIRMLINK = '/System/Volumes/Data';
+  if (real.toLowerCase().startsWith(FIRMLINK.toLowerCase() + '/')) real = real.slice(FIRMLINK.length);
   const lower = real.toLowerCase(); // APFS is case-insensitive by default
   const under = (root) => { const r = root.toLowerCase(); return lower === r || lower.startsWith(r.endsWith(path.sep) ? r : r + path.sep); };
   for (const root of ABS_ROOTS) {

@@ -128,23 +128,25 @@ describe('R1.4 the Swift CLI source is in the repo and is local-only', () => {
 
 // An executable stand-in for the CLI: health now also checks the CLI exists and runs (lib#115 r1).
 const CLI_OK = process.execPath;
+// …and a module that never succeeded is stale (lib#115 r2), so the fixtures record a recent success.
+const RECENT = () => ({ lastSuccessAt: new Date().toISOString(), consecutiveFailures: 0 });
 describe('R1.5 health: degraded after a macOS update until re-benchmarked', () => {
   it('ok when the OS build matches the build the benchmark ran on', async () => {
     const { localOcrHealth, resetLocalOcrStats } = await mod();
     resetLocalOcrStats();
-    expect(localOcrHealth({ osBuild: '25G83', benchmarkOsBuild: '25G83', cliPath: CLI_OK })).toMatchObject({ module: 'local-ocr', status: 'ok' });
+    expect(localOcrHealth({ osBuild: '25G83', benchmarkOsBuild: '25G83', cliPath: CLI_OK, stats: RECENT() })).toMatchObject({ module: 'local-ocr', status: 'ok' });
   });
   it('degraded (check os_build_changed) when they differ', async () => {
     const { localOcrHealth, resetLocalOcrStats } = await mod();
     resetLocalOcrStats();
-    const h = localOcrHealth({ osBuild: '25H12', benchmarkOsBuild: '25G83', cliPath: CLI_OK });
+    const h = localOcrHealth({ osBuild: '25H12', benchmarkOsBuild: '25G83', cliPath: CLI_OK, stats: RECENT() });
     expect(h.status).toBe('degraded');
     expect(h.checks.map((c) => c.id)).toContain('os_build_changed');
   });
   it('degraded (check never_benchmarked) when no benchmark build is recorded — missing is never healthy', async () => {
     const { localOcrHealth, resetLocalOcrStats } = await mod();
     resetLocalOcrStats();
-    const h = localOcrHealth({ osBuild: '25G83', cliPath: CLI_OK });
+    const h = localOcrHealth({ osBuild: '25G83', cliPath: CLI_OK, stats: RECENT() });
     expect(h.status).toBe('degraded');
     expect(h.checks.map((c) => c.id)).toContain('never_benchmarked');
   });

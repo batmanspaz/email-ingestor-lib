@@ -51,6 +51,7 @@ const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 /** Strict structural check of the CLI's JSON; returns the normalised pages or null. */
 function validate(j) {
   if (!j || typeof j !== 'object' || j.engine !== 'vision' || !Array.isArray(j.pages) || !j.pages.length) return null;
+  // returns the pages that carry text (possibly none); null only for a structurally invalid document
   const pages = [];
   for (const p of j.pages) {
     if (!p || !Number.isInteger(p.page) || p.page < 1 || !Array.isArray(p.lines)) return null;
@@ -67,7 +68,7 @@ function validate(j) {
       }
       lines.push(line);
     }
-    if (!lines.some((l) => l.text.trim())) return null; // a page with no text (blank, locked, cropped) is never a success
+    if (!lines.some((l) => l.text.trim())) continue; // a blank page (a duplex back side) is skipped; see runLocalOcr
     const page = { page: p.page, lines };
     if (isNum(p.width)) page.width = p.width;
     if (isNum(p.height)) page.height = p.height;
@@ -121,9 +122,18 @@ async function defaultOsBuild() {
 const HELD = Object.freeze({ ok: false, held: true, reason: 'vision_unavailable' });
 
 // Process-wide run stats for health (Rule 13). Cause codes only — never document text, paths or stderr.
+// Read health in the process that runs the pipeline (the stats are not persisted; a fresh process is 'never_succeeded').
 const STATS = { lastSuccessAt: null, lastFailure: null, consecutiveFailures: 0 };
 export function resetLocalOcrStats() { STATS.lastSuccessAt = null; STATS.lastFailure = null; STATS.consecutiveFailures = 0; }
-function held(cause) { STATS.lastFailure = cause; STATS.consecutiveFailures += 1; return { ...HELD }; }
+// Content causes say something about the INPUT (a locked PDF, a blank or sideways scan), not the engine: they are
+// recorded but never count toward staleness, so one bad attachment cannot raise an engine-down alarm.
+const CONTENT_CAUSES = new Set(['encrypted', 'blank_document', 'sideways_page']);
+const EXIT_CAUSE = { 7: 'encrypted', 8: 'sideways_page' };
+function held(cause) {
+  STATS.lastFailure = cause;
+  if (!CONTENT_CAUSES.has(cause)) STATS.consecutiveFailures += 1;
+  return { ...HELD };
+}
 
 /**
  * @param {Buffer} buffer document bytes (PDF or image)
@@ -140,11 +150,13 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
   try {
     const argv = ['-p', DENY_NET, cliPath, '--kind', kind === 'image' ? 'image' : 'pdf'];
     const r = await execFile('sandbox-exec', argv, { input: buffer, timeout, maxBuffer: MAX_STDOUT, signal });
+    if (r && EXIT_CAUSE[r.code]) return held(EXIT_CAUSE[r.code]);
     if (!r || r.code !== 0 || typeof r.stdout !== 'string') return held('exit_nonzero');
     let j;
     try { j = JSON.parse(r.stdout); } catch { return held('bad_json'); }
     const pages = validate(j);
     if (!pages) return held('schema_invalid');
+    if (!pages.length) return held('blank_document'); // every page blank: nothing to read is never a success
     let osBuild = null;
     try { osBuild = await (deps.osBuild ?? defaultOsBuild)(); } catch { osBuild = null; }
     const text = pages.map((p) => p.lines.map((l) => l.text).join('\n')).join('\f');
@@ -159,11 +171,15 @@ export async function runLocalOcr(buffer, { kind = 'pdf', signal, deps = {} } = 
 /**
  * Health per the Telemetry & Health Standard. Missing is never healthy:
  *   unavailable — the CLI is unset, missing or not executable (every document would be HELD);
- *   stale       — runs have failed since the last success (or none ever succeeded), with a cause code;
+ *   stale       — engine failures since the last success, no success in this process yet (never_succeeded), or the
+ *                 last success is older than maxSuccessAgeMs (success_too_old). Content causes (encrypted,
+ *                 blank_document, sideways_page) are reported as last_failure but never make the module stale;
  *   degraded    — this OS build is not the one the benchmark ran on (or none is recorded);
  *   ok          — otherwise.
+ * Stats live in this process: read health where the pipeline runs (or pass `stats`).
  */
-export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.env.PII_VISION_OCR_CLI } = {}) {
+export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.env.PII_VISION_OCR_CLI, stats = STATS, maxSuccessAgeMs = 86_400_000, now = Date.now() } = {}) {
+  const st = { ...STATS, ...(stats ?? {}) };
   const checks = [];
   let status = 'ok';
   if (!cliPath) checks.push({ id: 'cli_unset', ok: false });
@@ -172,15 +188,17 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
     try { fs.accessSync(cliPath, fs.constants.X_OK); if (!fs.statSync(cliPath).isFile()) throw new Error('not a file'); } catch { checks.push({ id: 'cli_not_executable', ok: false }); }
   }
   if (checks.length) status = 'unavailable';
-  if (STATS.consecutiveFailures > 0) {
-    checks.push({ id: 'failing_since_last_success', ok: false });
-    if (status === 'ok') status = 'stale';
-  }
+  const stale = [];
+  if (st.consecutiveFailures > 0) stale.push('failing_since_last_success');
+  if (!st.lastSuccessAt) stale.push('never_succeeded');
+  else if (now - Date.parse(st.lastSuccessAt) > maxSuccessAgeMs) stale.push('success_too_old');
+  for (const id of stale) checks.push({ id, ok: false });
+  if (stale.length && status === 'ok') status = 'stale';
   if (!benchmarkOsBuild) checks.push({ id: 'never_benchmarked', ok: false });
   else if (osBuild !== benchmarkOsBuild) checks.push({ id: 'os_build_changed', ok: false });
   if (status === 'ok' && checks.length) status = 'degraded';
   return {
     module: 'local-ocr', status, checks, os_build: osBuild ?? null,
-    last_success_at: STATS.lastSuccessAt, last_failure: STATS.lastFailure, consecutive_failures: STATS.consecutiveFailures,
+    last_success_at: st.lastSuccessAt ?? null, last_failure: st.lastFailure ?? null, consecutive_failures: st.consecutiveFailures ?? 0,
   };
 }
