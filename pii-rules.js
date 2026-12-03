@@ -462,7 +462,7 @@ export function detectPii(text, opts = {}) {
     });
 }
 
-function maskFor(kind, foldedValue) {
+export function maskFor(kind, foldedValue) {
   const d = foldedValue.replace(/\D/g, '');
   if (kind === 'ssn' || kind === 'itin') return `XXX-XX-${d.slice(-4)}`;
   if (kind === 'card') return `XXXX-XXXX-XXXX-${d.slice(-4)}`;
