@@ -24,6 +24,10 @@ describe('L3a follow-up 2: table pairing over-redacts a non-table row', () => {
 describe('L3a follow-up 3: masking is idempotent', () => {
   it.each([
     '5555-5555-5555-4444 4111 1111 1111 1111\t',
+    '987-65-4321-987-65-\n4321', // r1 #4: the second SSN wrapped or spaced
+    '987-65-4321-987 - 65 - 4321',
+    'SSN 123-987-65-4321-55', // r1 #3
+    'SSN 987-65-4321-987-65-4321-5',
     '94105\rXXX-XX-4321\t987-65-4321-987-65-4321  2026-11-02\r',
     'x - 5555-5555-5555-4444 021000021-987-65-4321-987-65-4321  378282246310005 - ',
     'Card  Account\nShip to:\n5555-5555-5555-4444\t5555-5555-5555-4444 01/02/1980\tQty 2\t',
