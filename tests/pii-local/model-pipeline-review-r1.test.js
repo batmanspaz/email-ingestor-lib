@@ -250,7 +250,7 @@ describe('r1 MEDIUM/LOW: runtime hardening', () => {
     let up = false;
     const f = vi.fn(async () => { if (!up) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); return { ok: true, status: 200 }; });
     const spawn = vi.fn(() => { const c = kids.shift(); setTimeout(() => { up = true; }, 2); return c; });
-    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn, fetch: f, startTimeoutMs: 300, pollMs: 5 });
+    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn, fetch: f, startTimeoutMs: 300, pollMs: 5, killGraceMs: 50 }); // fake children never emit exit: keep the bounded wait short
     expect((await mgr.start()).ok).toBe(true);
     await mgr.stop(); up = false;
     expect((await mgr.start()).ok).toBe(true);

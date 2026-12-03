@@ -58,7 +58,7 @@ describe('r2: something already answering on the port is refused before spawn', 
     const m = tinyModel();
     let spawned = 0;
     const f = vi.fn(async () => { if (!spawned) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); await new Promise((r) => setTimeout(r, 20)); return { ok: true, status: 200 }; });
-    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn: vi.fn(() => { spawned += 1; return fakeChild(); }), fetch: f, startTimeoutMs: 500, pollMs: 5 });
+    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn: vi.fn(() => { spawned += 1; return fakeChild(); }), fetch: f, startTimeoutMs: 500, pollMs: 5, killGraceMs: 50 }); // fake children never emit exit: keep the bounded wait short
     const p1 = mgr.start();
     await new Promise((r) => setTimeout(r, 10));
     await mgr.stop();
@@ -83,10 +83,12 @@ describe('r2: the class-flip veto also reads the MODEL span kinds', () => {
   });
 });
 
-describe('r2: the local-only markers need form context', () => {
-  it.each(['ACME Hardware\nTotal $1099.00', 'ACME Hardware\nOrder 1099\nTotal 3.00', 'ACME PHARMACY\n1099 Main St\nPASSPORT PHOTO 14.99'])('%j still goes cloud', async (text) => {
+describe('r2 (revised by tasks.db #3551): the local-only markers stay broad', () => {
+  // #3551 reverses the r2 narrowing: a false positive only costs a hold, a miss sends a tax form to the cloud.
+  // These receipts are ACCEPTED false holds.
+  it.each(['ACME Hardware\nTotal $1099.00', 'ACME Hardware\nOrder 1099\nTotal 3.00', 'ACME PHARMACY\n1099 Main St\nPASSPORT PHOTO 14.99'])('%j is held (accepted false hold)', async (text) => {
     const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
-    expect(r).toMatchObject({ ok: true, route: 'cloud_text' });
+    expect(r.ok === false || r.route === 'local_only').toBe(true);
   });
   it.each(['Form 1099-NEC\nPayer ACME', 'Passport No. 123456789\nACME TRAVEL'])('%j is vetoed', async (text) => {
     const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
