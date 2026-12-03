@@ -68,7 +68,7 @@ describe('(a) a persist failure is visible to a separate reader process', () => 
     expect(fs.existsSync(side)).toBe(true);
     expect(fs.statSync(side).mode & 0o777).toBe(0o600);
     const raw = fs.readFileSync(side, 'utf8');
-    expect(raw).not.toMatch(/123|6789|SSN|state\.json|\//);
+    expect(raw).not.toMatch(/123-45|6789|SSN|state\.json|\//); // ISO timestamps carry no 4-digit run but the year
   });
   it.skipIf(process.getuid?.() === 0)('a state dir that is no longer writable -> a fresh process reports state_dir_unwritable, never ok', async () => {
     const stateFile = tmp();
