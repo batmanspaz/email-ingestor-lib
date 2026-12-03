@@ -13,8 +13,9 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
 
 export const MODEL_SPAN_KINDS = Object.freeze([
   'ssn', 'card', 'bank_account', 'routing', 'dob', 'efile_pin', 'agi', 'dl_id', 'passport', 'medical_id', 'diagnosis',
@@ -168,19 +169,102 @@ export function createLocalModelClient({ baseUrl, fetch: fetchImpl = globalThis.
 }
 
 // ── runtime ─────────────────────────────────────────────────────────────────────────────────────────
-/** sandbox-exec profile: everything allowed except the network, apart from binding/serving the loopback port. */
-export function sandboxProfile(port) {
+/** Mach services llama-server 1.1.0 (Metal) needs; nothing that launches processes or talks to the network for it. */
+const SANDBOX_MACH_ALLOW = Object.freeze([
+  'com.apple.MTLCompilerService', 'com.apple.bsd.dirhelper', 'com.apple.system.opendirectoryd.membership',
+  'com.apple.system.opendirectoryd.libinfo', 'com.apple.logd', 'com.apple.system.notification_center',
+]);
+/** Looked up and not needed: kept denied, without a log line (0 denials in normal operation). */
+const SANDBOX_MACH_QUIET_DENY = Object.freeze([
+  'com.apple.CoreServices.coreservicesd', 'com.apple.analyticsd', 'com.apple.windowserver.active', 'com.apple.tccd.system',
+  'com.apple.DiskArbitration.diskarbitrationd',
+]);
+/** System paths llama-server reads (dyld shared cache in the Preboot cryptex, frameworks, /dev, timezone, /private/etc). */
+const SANDBOX_SYSTEM_READ = Object.freeze([
+  '/System', '/private/preboot/Cryptexes', '/System/Volumes/Preboot/Cryptexes', '/usr/lib', '/usr/share', '/Library/Apple',
+  '/private/var/db/timezone', '/private/etc', '/dev',
+]);
+const METAL_CACHE = String.raw`^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.metal[a-z]*(/|$)`;
+const sbplPath = (v, what) => {
+  const s = String(v ?? '');
+  if (!path.isAbsolute(s) || /["\\\u0000-\u001f]/.test(s)) throw new Error(`${what} must be an absolute path without quotes, backslashes or control characters`);
+  return path.resolve(s);
+};
+/** Read roots for the binary: a Homebrew keg reads <prefix>/Cellar + <prefix>/opt (its dylibs and deps); any other
+ * install only its own bin dir and a sibling lib dir. A root that is / or contains $HOME is refused. */
+function binaryReadRoots(exe, home) {
+  const at = exe.indexOf('/Cellar/');
+  const roots = at > 0 ? [`${exe.slice(0, at)}/Cellar`, `${exe.slice(0, at)}/opt`] : [path.dirname(exe)];
+  if (at <= 0 && path.dirname(path.dirname(exe)) !== '/') roots.push(path.join(path.dirname(path.dirname(exe)), 'lib'));
+  for (const r of roots) {
+    if (r === '/' || home === r || home.startsWith(`${r}/`)) throw new Error('the binary read root would cover / or $HOME');
+  }
+  return roots;
+}
+const ancestors = (p) => { const out = []; for (let d = path.dirname(p); d !== '/'; d = path.dirname(d)) out.unshift(d); return out; };
+/**
+ * sandbox-exec profile (#2945 L4b.4 r1+r2): DENY BY DEFAULT with only what llama-server 1.1.0 was shown to need.
+ *  - exec ONLY `execPath` (the binary's realpath); fork, job creation and Apple Events denied explicitly.
+ *  - network: only bind/serve the loopback port; denials stay logged ("Sandbox: <name>(<pid>) deny(1) network-...").
+ *  - file-read: system paths (SANDBOX_SYSTEM_READ), the binary's keg (binaryReadRoots), the Metal cache, and the model
+ *    file by literal. ALL of $HOME is denied (logged; only its own stat and ~/.CFUserTextEncoding quietly), so
+ *    master.env, ~/.ssh, ~/developer, Keychains, OAuth tokens are unreadable; the model file is re-allowed after it.
+ *  - file-write: /dev/null, /dev/dtracehelper and the Metal cache only. No /private/tmp: OpenMP's KMP registration
+ *    file is denied quietly (the server runs without it).
+ *  - iokit-open: AGXDeviceUserClient + IOSurfaceRootUserClient; shm read: apple.shm.notification_center; six mach
+ *    services (SANDBOX_MACH_ALLOW). No LaunchServices / coreservicesd / nsurlsessiond / configd / mDNSResponder.
+ * Residual local channels (not off-box): the loopback listener by design, and os_log via com.apple.logd (needed).
+ * Proven on pc-server 2026-12-03 (plan §11.18): real server + Qwen3-4B healthy, completion served, 0 children,
+ * 0 denials; exec of open / launchctl / osascript / curl / sh refused; master.env, ~/.ssh, ~/developer, Keychains
+ * unreadable. Not proven directly: job-creation / appleevent-send if reached (exec and their lookups are refused first).
+ */
+export function sandboxProfile(port, execPath, { modelPath, home = os.homedir() } = {}) {
   const p = Number(port);
-  return `(version 1)(allow default)(deny network*)(allow network-bind (local ip "localhost:${p}"))`
-    + `(allow network-inbound (local ip "localhost:${p}"))`;
+  const exe = sbplPath(execPath, 'execPath');
+  const h = sbplPath(home, 'home');
+  const models = modelPath === undefined || modelPath === null ? [] : [...new Set([sbplPath(modelPath, 'modelPath'), sbplPath(realpathOr(modelPath), 'modelPath')])];
+  const roots = binaryReadRoots(exe, h);
+  const lit = (list) => list.map((x) => ` (literal "${x}")`).join('');
+  const sub = (list) => list.map((x) => ` (subpath "${x}")`).join('');
+  const names = (list) => list.map((n) => ` (global-name "${n}")`).join('');
+  const meta = [...new Set(['/var', '/etc', ...roots.flatMap(ancestors)])].filter((d) => d !== h && !h.startsWith(`${d}/`));
+  return '(version 1)(deny default)'
+    + `(deny network*)(allow network-bind (local ip "localhost:${p}"))(allow network-inbound (local ip "localhost:${p}"))`
+    + `(allow process-exec (literal "${exe}"))(deny process-fork)(deny job-creation)(deny appleevent-send)`
+    + `(allow file-read*${sub(SANDBOX_SYSTEM_READ)}${sub(roots)} (literal "/") (regex #"${METAL_CACHE}"))`
+    + `(allow file-read-metadata${lit(meta)} (regex #"^/private/var/folders/[^/]+/[^/]+/C$"))`
+    + '(allow file-map-executable)'
+    + `(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (regex #"${METAL_CACHE}"))`
+    + '(deny file-write* (with no-log) (regex #"^/private/tmp/__KMP_REGISTERED_LIB_[0-9]+$"))'
+    + '(allow file-ioctl (literal "/dev/dtracehelper"))'
+    + '(allow file-issue-extension (require-all (extension-class "com.apple.app-sandbox.read")))'
+    + '(allow sysctl-read)(allow signal (target self))(allow process-info* (target self))'
+    + '(allow iokit-open (iokit-user-client-class "AGXDeviceUserClient") (iokit-user-client-class "IOSurfaceRootUserClient"))'
+    + '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))'
+    + `(allow mach-lookup${names(SANDBOX_MACH_ALLOW)})`
+    + `(deny mach-lookup (with no-log)${names(SANDBOX_MACH_QUIET_DENY)})`
+    + `(deny file-read* (subpath "${h}"))`
+    + `(deny file-read* (with no-log) (literal "${h}") (literal "${h}/.CFUserTextEncoding") (literal "/Library/Preferences/.GlobalPreferences.plist"))`
+    + (models.length ? `(allow file-read*${lit(models)})` : '');
 }
 
-/** argv for spawn(argv[0], argv.slice(1)): sandboxed, 127.0.0.1 only, a local model file, never a download flag. */
+function realpathOr(p) {
+  try { return fs.realpathSync(String(p)); } catch { return String(p); }
+}
+/** The binary's realpath (exec rules match the resolved file); the given path when it cannot be resolved (fails closed). */
+const execRealpath = (binary) => realpathOr(binary);
+
+/**
+ * argv for spawn(argv[0], argv.slice(1), {cwd: path.dirname(argv[2])}): sandboxed, 127.0.0.1 only, a local model file,
+ * never a download flag. The REALPATH is exec'd and should run from its own directory: ggml scans the invoked binary's
+ * directory and the cwd for backends, and both must be inside the profile's read roots.
+ */
 export function llamaServerArgv({ binary, modelPath, port, sandboxProfile: profile } = {}) {
   const p = Number(port);
   if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error('port must be an integer 1024-65535');
   if (!path.isAbsolute(String(modelPath ?? ''))) throw new Error('modelPath must be absolute');
-  return ['sandbox-exec', '-p', profile ?? sandboxProfile(p), String(binary), '--model', modelPath,
+  const exe = execRealpath(binary);
+  return ['sandbox-exec', '-p', profile ?? sandboxProfile(p, exe, { modelPath }), exe, '--model', modelPath,
     '--host', '127.0.0.1', '--port', String(p), '--no-webui', '--ctx-size', '8192', '--parallel', '1'];
 }
 
@@ -201,17 +285,94 @@ export async function verifyModelFile(file, sha256) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ── network-attempt tripwire (#2945 L4b.4 v2, plan §11.18) ──────────────────────────────────────────────────────────
+export const SANDBOX_NET_PREDICATE = 'sender == "Sandbox" AND eventMessage CONTAINS "deny" AND eventMessage CONTAINS "network"';
+const NET_UNAVAILABLE = Object.freeze({ ok: false, reason: 'net_check_unavailable', count: null });
+// "[<N> duplicate report(s) for ]Sandbox: <name>(<pid>) deny(<n>) network-<op> <target>": the OPERATION must be a
+// network one ('network' inside a file path, e.g. a file-read of com.apple.networkextension.*.plist, is not). The kernel
+// rate-limits repeated identical violations into "<N> duplicate report(s) for ..." summary lines: one counts N (>= 1).
+// The logged <name> is NOT a filter: a compromised server can exec curl / nc under the same pid (the profile denies
+// fork, so it cannot get a new one). ANY network deny on a window pid counts; a reused pid can only add a false attempt.
+const DENY_LINE = /^(?:(\d+) duplicate reports? for )?Sandbox: .+\((\d+)\) deny\(\d+\) network[-\w]*(?:\s|$)/;
+/** Wait after the LAST exit before reading the log: Sandbox reporting is deferred. */
+export const NET_CHECK_SETTLE_MS = 2000;
+/** The scan starts this long before the earliest spawn (log timestamps are whole seconds in --start). */
+const NET_SCAN_LEAD_MS = 1000;
+/** Default cap on unscanned window records per manager; an overflow drops the oldest and is degraded for good. */
+export const MAX_WINDOW_RECORDS = 64;
+const pad = (n) => String(n).padStart(2, '0');
+/** 'YYYY-MM-DD HH:MM:SS±HHMM' for `log show --start`: local time WITH its UTC offset (unambiguous across DST). */
+function logTime(d) {
+  const off = -d.getTimezoneOffset();
+  const a = Math.abs(off);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    + `${off >= 0 ? '+' : '-'}${pad(Math.floor(a / 60))}${pad(a % 60)}`;
+}
+function defaultLogShow(argv) {
+  return new Promise((resolve, reject) => {
+    nodeExecFile('/usr/bin/log', argv, { timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      if (err) reject(new Error('log show failed')); else resolve(String(stdout));
+    });
+  });
+}
+const isMs = (v) => typeof v === 'number' && Number.isFinite(v);
+const validRecord = (r) => r && typeof r === 'object' && Number.isInteger(r.pid) && r.pid > 0 && isMs(r.spawnedAt)
+  && (r.exitedAt === null || (isMs(r.exitedAt) && r.exitedAt >= r.spawnedAt));
+
+/**
+ * Stateless network-attempt check over ONE window, given explicitly as records {pid, spawnedAt, exitedAt} (ms).
+ * Refuses (net_check_unavailable, log not read) unless every record has exited: a live server can still try. Waits
+ * settleMs counted from the last exit, then reads the unified log from min(spawnedAt) - 1 s up to now, scoped to the
+ * records' pids. -> {ok:true, count} | {ok:false, reason:'net_check_unavailable', count:null}. Never returns log text.
+ */
+export async function checkSandboxViolations({ records, settleMs = NET_CHECK_SETTLE_MS, logShow = defaultLogShow } = {}) {
+  if (!Array.isArray(records) || !records.every(validRecord)) return { ...NET_UNAVAILABLE };
+  if (!isMs(settleMs) || settleMs < 0) return { ...NET_UNAVAILABLE };
+  if (records.some((r) => r.exitedAt === null)) return { ...NET_UNAVAILABLE };
+  if (!records.length) return { ok: true, count: 0 }; // no server ran in the window: nothing could have tried
+  const from = Math.min(...records.map((r) => r.spawnedAt)) - NET_SCAN_LEAD_MS;
+  const wait = Math.max(...records.map((r) => r.exitedAt)) + settleMs - Date.now();
+  if (wait > 0) await sleep(wait);
+  const pids = [...new Set(records.map((r) => r.pid))];
+  const scope = pids.map((p) => `eventMessage CONTAINS "(${p})"`).join(' OR ');
+  const argv = ['show', '--style', 'ndjson', '--start', logTime(new Date(from)), '--predicate', `${SANDBOX_NET_PREDICATE} AND (${scope})`];
+  let out;
+  try { out = await logShow(argv); } catch { return { ...NET_UNAVAILABLE }; }
+  if (typeof out !== 'string') return { ...NET_UNAVAILABLE };
+  const want = new Set(pids);
+  let count = 0;
+  let finished = false;
+  for (const raw of out.split('\n')) {
+    const l = raw.trim();
+    if (!l) continue;
+    let j;
+    try { j = JSON.parse(l); } catch { return { ...NET_UNAVAILABLE }; }
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return { ...NET_UNAVAILABLE };
+    if (j.finished === 1 && typeof j.eventMessage !== 'string') { finished = true; continue; } // log(1)'s trailer
+    if (typeof j.eventMessage !== 'string') continue;
+    const m = DENY_LINE.exec(j.eventMessage);
+    if (m && want.has(Number(m[2]))) count += Math.max(1, Number(m[1]) || 1);
+  }
+  // without log(1)'s {"count":N,"finished":1} trailer the scan did not complete: cannot say "no attempts"
+  return finished ? { ok: true, count } : { ...NET_UNAVAILABLE };
+}
+
 /**
  * On-demand llama-server. start() -> {ok:true, baseUrl} | {ok:false, reason:'local_model_unavailable'};
  * stop() is idempotent and kills the child once (SIGTERM, then SIGKILL after a grace period); health() follows the
  * Telemetry & Health Standard shape {module:'pii-local-model', status:'ok'|'stopped'|'failed', checks, model_sha} with
- * only a 12-char SHA prefix. Start refuses a port that already answers before
+ * only a 12-char SHA prefix, plus net_attempts. Every spawned server leaves a record {pid, spawnedAt, exitedAt|null}
+ * (a crash records its exit too); windowRecords() hands out copies and checkNetAttempts({records}) scans exactly those
+ * (checkSandboxViolations): the caller owns the window. An ok scan forgets exactly the records it was given; an
+ * unavailable one keeps them (status degraded until they are scanned). net_attempts > 0 -> failed, and never decreases.
+ * Start refuses a port that already answers before
  * spawn (port_in_use), fails fast when its own child exits, and is cancelled by a stop() that arrives while it runs.
  */
 export function createLlamaServerManager({
   binary, modelPath, sha256, port = 8089, spawn = nodeSpawn, fetch: fetchImpl = globalThis.fetch,
-  startTimeoutMs = 120_000, pollMs = 500, killGraceMs = 5_000,
+  startTimeoutMs = 120_000, pollMs = 500, killGraceMs = 5_000, maxWindowRecords = MAX_WINDOW_RECORDS,
 } = {}) {
+  if (!Number.isInteger(maxWindowRecords) || maxWindowRecords < 1) throw new Error('maxWindowRecords must be a positive integer');
   if (!path.isAbsolute(String(binary ?? ''))) throw new Error('binary must be an absolute path');
   if (!path.isAbsolute(String(modelPath ?? ''))) throw new Error('modelPath must be an absolute path');
   if (!/^[0-9a-f]{64}$/i.test(String(sha256 ?? ''))) throw new Error('sha256 must be a 64-char hex digest');
@@ -222,6 +383,10 @@ export function createLlamaServerManager({
   let failure = null;
   let starting = null;
   let generation = 0;
+  const records = []; // one per spawned server: {pid, spawnedAt, exitedAt, unchecked}; never pruned mid-scan
+  let netAttempts = null; // null until a scan ran; never decreases (an attempt is never erased by a later clean scan)
+  let lastScanUnavailable = false;
+  let recordsOverflow = false; // sticky: a dropped record's window can never be proven
 
   let exiting = null; // settles when the last child we killed has exited (bounded by killGraceMs); null when none is
   const killChild = () => {
@@ -279,16 +444,22 @@ export function createLlamaServerManager({
     if (gen !== generation) return { ok: false, reason: 'local_model_unavailable' };
     let c;
     try {
-      c = spawn(argv[0], argv.slice(1), { stdio: 'ignore' });
+      c = spawn(argv[0], argv.slice(1), { stdio: 'ignore', cwd: path.dirname(argv[3]) });
       if (!c) throw new Error('no child');
     } catch {
       return fail('spawn_failed');
     }
     child = c;
     c.exited = false;
+    const rec = Number.isInteger(c.pid) && c.pid > 0 ? { pid: c.pid, spawnedAt: Date.now(), exitedAt: null, unchecked: false } : null;
+    if (rec) {
+      records.push(rec);
+      if (records.length > maxWindowRecords) { records.shift(); recordsOverflow = true; }
+    }
     c.on?.('error', () => { c.exited = true; }); // an async spawn error must never become an uncaught exception
     c.on?.('exit', () => {
       c.exited = true;
+      if (rec && rec.exitedAt === null) rec.exitedAt = Date.now(); // stop() and crashes alike
       if (child === c) { child = null; if (state === 'ok') { state = 'failed'; failure = 'server_exited'; } }
     });
     const deadline = Date.now() + startTimeoutMs;
@@ -322,14 +493,53 @@ export function createLlamaServerManager({
       killChild();
       if (state === 'ok') state = 'stopped';
     },
+    /** Copies of this manager's not-yet-scanned window records, oldest first. */
+    windowRecords() {
+      return records.map(({ pid, spawnedAt, exitedAt }) => ({ pid, spawnedAt, exitedAt }));
+    },
+    /**
+     * Scans the given records (the caller's window). Each is replaced by the manager's own record (so its view of an
+     * exit wins); an unknown record, or one whose server has not exited, -> net_check_unavailable without reading the log.
+     */
+    async checkNetAttempts({ records: given, settleMs, logShow } = {}) {
+      const own = Array.isArray(given)
+        ? given.map((g) => records.find((r) => r.pid === g?.pid && r.spawnedAt === g?.spawnedAt) ?? null)
+        : null;
+      let r;
+      if (!own || own.some((o) => o === null)) {
+        r = { ok: false, reason: 'net_check_unavailable', count: null }; // not this manager's window: cannot be proven
+      } else {
+        const scanned = [...new Set(own)].map((o) => ({ pid: o.pid, spawnedAt: o.spawnedAt, exitedAt: o.exitedAt }));
+        r = await checkSandboxViolations({ records: scanned, settleMs, logShow });
+      }
+      if (r.ok) {
+        netAttempts = (netAttempts ?? 0) + r.count;
+        lastScanUnavailable = false;
+        for (const o of own) { const i = records.indexOf(o); if (i >= 0) records.splice(i, 1); }
+      } else {
+        lastScanUnavailable = true;
+        for (const o of own ?? []) if (o) o.unchecked = true; // kept: that window is still unproven
+      }
+      return r;
+    },
     health() {
       const ids = ['model_sha_mismatch', 'model_missing', 'port_in_use', 'spawn_failed', 'start_timeout', 'server_exited'];
       const checks = ids.map((id) => ({ id, ok: failure !== id }));
+      const shown = failure ? checks.filter((c) => !c.ok) : checks;
+      const unavailable = lastScanUnavailable || records.some((r) => r.unchecked);
+      // any network attempt -> failed (outranks everything); any window not proven clean -> degraded (never ok)
+      if (netAttempts !== null) shown.push({ id: 'net_attempts', ok: netAttempts === 0 });
+      if (unavailable) shown.push({ id: 'net_check_unavailable', ok: false });
+      if (records.length) shown.push({ id: 'net_check_unscanned', ok: false }); // running, or exited and not scanned
+      if (recordsOverflow) shown.push({ id: 'net_check_overflow', ok: false });
+      const unproven = unavailable || records.length > 0 || recordsOverflow;
+      const status = netAttempts > 0 ? 'failed' : unproven && state !== 'failed' ? 'degraded' : state;
       return {
         module: 'pii-local-model',
-        status: state,
-        checks: failure ? checks.filter((c) => !c.ok) : checks,
+        status,
+        checks: shown,
         model_sha: String(sha256).slice(0, 12),
+        net_attempts: netAttempts,
       };
     },
   };

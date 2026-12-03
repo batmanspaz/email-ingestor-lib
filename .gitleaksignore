@@ -1,0 +1,2 @@
+# Synthetic test constant (not a secret) in a historical commit of lib#128; the current tree no longer contains it.
+99b6addaf2b31ad52241d319f67c89c675a5e829:tests/pii-local/l4b-net-window.red.test.js:generic-api-key:24

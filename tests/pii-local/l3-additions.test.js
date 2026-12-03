@@ -156,11 +156,13 @@ describe('L3.2 createLlamaServerManager: on-demand, SHA-checked, sandboxed, loop
     expect(await mgr.start()).toEqual({ ok: false, reason: 'local_model_unavailable' });
     fs.rmSync(m.dir, { recursive: true, force: true });
   });
-  it('stop: kills the child and is idempotent; health is ok while up and reports the sha prefix only', async () => {
+  it('stop: kills the child and is idempotent; health is degraded (unscanned) while up and reports the sha prefix only', async () => {
     const { mgr, child, m } = await manager();
     await mgr.start();
     const up = mgr.health();
-    expect(up).toMatchObject({ module: 'pii-local-model', status: 'ok' });
+    // #2945 L4b.4 r1.2: a running server's network window is not scanned yet, so the module is degraded, not ok
+    expect(up).toMatchObject({ module: 'pii-local-model', status: 'degraded' });
+    expect(up.checks.filter((c) => !c.ok).map((c) => c.id)).toEqual(['net_check_unscanned']);
     expect(JSON.stringify(up)).toContain(m.sha.slice(0, 12));
     expect(JSON.stringify(up)).not.toContain(m.sha);
     await mgr.stop();
