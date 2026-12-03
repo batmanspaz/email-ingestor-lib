@@ -142,3 +142,71 @@ export const CLEAN = Object.freeze([
 export const R3_F1 = Object.freeze(["SSN 12-3456789","SSN: 12-3456789","ssn=12-3456789","Social Security: 12-3456789","ITIN 12-3456789"]);
 export const R3_F2 = Object.freeze(["SSN #: 123-45-678X","SSN #: 123-45-XXXX","SSN #: 12345XXXX","**SSN:** 123-45-XXXX","**SSN**: 123-45-XXXX","*SSN:* 123-45-XXXX","SSN*: 123-45-678X","SSN: *123-45-678X*"]);
 export const R3_F3 = Object.freeze(["SSN updated 12/03/2026 9:41 AM","SSN verified 12.03.2026 9:30","SSN updated 12-3-2026 10am","SSN ending 6789 (12345)","SSN updated 2026-12-03 9:41"]);
+
+// ── lib#129 Tier 2 r1 (2026-12-03) ───────────────────────────────────────────────────────────────────────────────
+// F1 (regression from R3 F3): a real SSN AFTER a leading date was skipped (the date check returned early).
+export const L129_F1_SSN_AFTER_DATE = Object.freeze([
+  'SSN 11/22/1999 123-45-6789', 'SSN: 03-15-2021 123-45-6789', 'SSN (issued 01/02/2003) 123-45-6789',
+  'SSN 11/22/1999 123456789', 'SSN 11/22/1999 123-45-678X', 'SSN 2021-03-15 123-45-6789',
+]);
+// F2 (recall gap): dotted / abbreviated labels the lib's own pii-rules ssn label already knew (soc.?sec.?(no|#)).
+export const L129_F2_DOTTED_LABELS = Object.freeze([
+  'S.S.N. 123456789', 'Soc. Sec. No. 12345678X', 'Soc Sec # 123456789', 'S.S. No. 123456789',
+  'S.S.N. 123-45-6789', 'Soc. Sec. No. 123-45-678X', 'Soc Sec # 123-45-6789', 'S.S. No. 123-45-6789',
+  'Soc-Sec-No 123-45-6789', 'S-S-N 123-45-6789', 'Soc. Sec. # 123-45-XXXX', 'Social Sec. No. 123-45-6789',
+]);
+
+// ── intake#418 Tier 2 r1 (2026-12-03), root cause in this file ───────────────────────────────────────────────────
+// F1: the label-marker skip ate the VALUE's opening stars, and unbalanced stars stayed on the last group.
+export const I418_F1_VALUE_EMPHASIS = Object.freeze([
+  '**SSN**: **123-45-678X**', '**SSN**: **123 45 678X**', '**SSN**: **123-45-XXXX**', '**SSN:** *123-45-678X*',
+  'SSN #: *123-45-678X*', 'SSN #: *** 45 6789', 'SSN: *** 45 6789', 'SSN: 123-45-678X*', 'SSN: *123-45-678X',
+]);
+// F2 (NIT, clean): the 'last 4' cue must see the digit 4 itself.
+export const I418_F2_LAST4_CLEAN = Object.freeze(['SSN last 4 6789 (1234)', 'SSN last 4 6789 2026', 'SSN last four 6789 2026']);
+
+// ── Combinatorial corpus (Paul's convergence fix): labels x label decorations x separators x masks x value emphasis.
+// Every LEAK combination holds a 9-character SSN with 5+ digits visible right after an SSN-class label; every CLEAN
+// combination holds a date + hour, a last-4 + reference, or a fully masked value after the same labels.
+export const COMBO_LABELS = Object.freeze([
+  'SSN', 'ssn', 'SSNs', 'Social Security', 'Social Security No.', 'Social Security Number', 'Social Security #',
+  'SS#', 'SS #', 'ITIN', 'TIN', 'SSN/ITIN', 'Soc. Sec. No.', 'Soc Sec #', 'Soc. Security No.', 'S.S.N.', 'S.S. No.',
+  'Soc-Sec-No', 'Taxpayer ID Number',
+]);
+export const COMBO_DECORATIONS = Object.freeze([
+  (l, v) => `${l} ${v}`, (l, v) => `${l}: ${v}`, (l, v) => `${l} #: ${v}`, (l, v) => `**${l}:** ${v}`,
+  (l, v) => `**${l}**: ${v}`, (l, v) => `*${l}:* ${v}`, (l, v) => `${l}*: ${v}`, (l, v) => `${l}=${v}`,
+  (l, v) => `${l}\n${v}`, (l, v) => `${l} - ${v}`, (l, v) => `| ${l} | ${v} |`, (l, v) => `${l}: (${v})`,
+]);
+export const COMBO_SEPARATORS = Object.freeze(['-', ' ', '.', '/', '', ' - ']);
+export const COMBO_MASKS = Object.freeze([
+  ['123', '45', '6789'], ['123', '45', '678X'], ['123', '45', 'XXXX'], ['XXX', 'X5', '6789'], ['***', '45', '6789'],
+  ['123', '45', '****'], ['123', '4X', '6789'], ['●●●', '45', '6789'], ['123', '45', '••••'],
+]);
+export const COMBO_EMPHASIS = Object.freeze([(v) => v, (v) => `*${v}*`, (v) => `**${v}**`, (v) => `${v}*`, (v) => `*${v}`, (v) => `***${v}***`]);
+export const COMBO_DATES = Object.freeze(['11/22/1999', '03-15-2021', '(issued 01/02/2003)', '2021-03-15', '1.2.2003']);
+export const COMBO_CLEAN_VALUES = Object.freeze([
+  'updated 12/03/2026 9:41 AM', 'verified 12.03.2026 9:30', 'updated 12-3-2026 10am', 'updated 2026-12-03 9:41',
+  'ending 6789 (12345)', 'ending in 6789 2026', 'last 4 6789 (1234)', 'last 4 6789 2026', 'last four: 6789 (12345)',
+  '***-**-6789', 'XXX-XX-6789', '*****6789', 'XXXXX6789', '***-**-****', 'on file', '12/03/2026 9:41',
+  '*ending 6789* (12345)', '**updated 12/03/2026 9:41**',
+]);
+
+/** Every leak combination (deterministic order). */
+export function comboLeaks() {
+  const out = [];
+  for (const l of COMBO_LABELS) for (const d of COMBO_DECORATIONS) for (const s of COMBO_SEPARATORS) {
+    for (const m of COMBO_MASKS) for (const e of COMBO_EMPHASIS) out.push(d(l, e(m.join(s))));
+  }
+  // a date before the value (lib#129 F1) with each label, plain and decorated values
+  for (const l of COMBO_LABELS) for (const dt of COMBO_DATES) for (const m of COMBO_MASKS) {
+    for (const e of COMBO_EMPHASIS) out.push(`${l} ${dt} ${e(m.join('-'))}`, `${l}: ${dt} ${e(m.join(''))}`);
+  }
+  return out;
+}
+/** Every clean combination. */
+export function comboClean() {
+  const out = [];
+  for (const l of COMBO_LABELS) for (const d of COMBO_DECORATIONS) for (const v of COMBO_CLEAN_VALUES) out.push(d(l, v));
+  return out;
+}
