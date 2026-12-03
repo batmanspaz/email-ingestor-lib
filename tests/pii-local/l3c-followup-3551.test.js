@@ -89,12 +89,14 @@ describe('#3551 r1: a child we stopped is always waited for, even when it answer
   });
 });
 
-describe('#3551 r2: letter-spaced passport needs a space between EVERY letter', () => {
-  it.each(['Monthly Parking Pass\nPortland OR\nTotal 3.00', 'Day Pass Port Angeles Ferry\nTotal 3.00', 'Compass Portal login\nTotal 3.00'])('%j is not held', async (text) => {
+describe('#3551 r3: letter-spaced passport matches ANY spacing (a false hold is cheap, a miss is not)', () => {
+  // ACCEPTED false holds, by design: a receipt held for review costs little; a passport page sent to the cloud does not.
+  it.each(['Monthly Parking Pass\nPortland OR\nTotal 3.00', 'Day Pass Port Angeles Ferry\nTotal 3.00', 'Compass Portal login\nTotal 3.00'])('%j is held (accepted false hold)', async (text) => {
     const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
-    expect(r).toMatchObject({ ok: true, route: 'cloud_text' });
+    expect(r.ok === false || r.route === 'local_only').toBe(true);
   });
-  it.each(['P A S S P O R T\nUnited States of America', 'P A S S E P O R T\nRepublique'])('%j is still held', async (text) => {
+  it.each(['P A S S P O R T\nUnited States of America', 'P A S S E P O R T\nRepublique',
+    'PASS PORT\nUnited States of America', 'PASSP ORT\nSurname DOE', 'P A S S P O RT\nSurname DOE', 'PA S S P O R T\nSurname DOE'])('%j is still held', async (text) => {
     const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
     expect(r.ok === false || r.route === 'local_only').toBe(true);
   });
