@@ -84,7 +84,7 @@ describe('#3544 coverage: head masks every character base masked', () => {
     const luhnOk = (d) => { let sum = 0; for (let k = 0; k < d.length; k++) { let n = +d[d.length - 1 - k]; if (k % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; } return sum % 10 === 0; };
     const labels = ['Member ID ', 'Account ', 'Acct # ', 'Routing ', 'Routing Number ', 'MRN ', 'SSN ', 'DOB ', '', 'Routing Number   Account Number\n021000021   ', 'SSN   Account\n987654321   '];
     const prefixes = ['', 'ABCDEFGHIJ', 'AB', '4111-1111-', '4111-', '1234-', '021000021-', '000123456789-', '41111111-', '601100099-'];
-    const suffixes = ['', '-5', '-55', '-1234', ' 2026', '\n', '-\n5'];
+    const suffixes = ['', '-5', '-55', '-1234', ' 2026', '\n', '-\n5', ' 1111', '  1111', '\t1111', ' x'];
     const fails = [];
     for (let i = 0; i < 20000; i++) {
       const pre = pick(prefixes);
@@ -97,7 +97,8 @@ describe('#3544 coverage: head masks every character base masked', () => {
           if (luhnOk(pre.replace(/\D/g, '') + t.replace(/\D/g, '') + (r() < 0.5 ? sufD : ''))) { tail = t; break; }
         }
       }
-      const t = `${pick(labels)}${pre}${pre.endsWith('-') || !pre ? '' : '-'}${tail}${suf}`;
+      const lead = pick(['', '', '4111 ', '4111-', '1234  ']);
+      const t = `${pick(labels)}${lead}${pre}${pre.endsWith('-') || !pre ? '' : '-'}${tail}${suf}`;
       if (lost(t).length && fails.length < 5) fails.push(t);
     }
     expect(fails).toEqual([]);
