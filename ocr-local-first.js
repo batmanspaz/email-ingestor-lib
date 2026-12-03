@@ -46,7 +46,7 @@ export function piiLocalOcrMode(env = {}) {
 
 // ── post-filter ─────────────────────────────────────────────────────────────────────────────────────
 // linear: a run of mask characters (with spaces/dashes) and at most a last 4
-const MASKED_FORM = /^[*X•#][*X•# -]*\d{0,4}$/;
+const MASKED_FORM = /^[*X•#][*X•# -]*[*X•#][ -]?\d{0,4}$/; // two or more mask chars ('X1234' is a value)
 const MASK_TOKEN = /\[REDACTED-[A-Z-]*\]/g;
 const PERSON_LABEL = /(?:ship(?:ped)?|bill(?:ed)?|deliver(?:ed|y)?|sold|mail)\s+to\b|\b(?:patient|customer|recipient|member|home)\s*(?:name|address)?\s*:|\battn\b|\bname\s*:/i;
 const BUSINESS = /(?<![A-Za-z])(?:llc|inc|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])|#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/i;
@@ -159,8 +159,9 @@ function withTimeout(promise, ms, onTimeout) {
 
 // A document the model calls a receipt/invoice but whose rules found medical / ID / passport / PIN values, or
 // that carries the marks of a statement, tax form or medical record, is not cloud-bound: the class may be injected.
-const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|\b1099\b|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|\bpassport\b|driver'?s?\s+licen[cs]e/i;
-const VETO_COUNTS = ['medical', 'id', 'passport', 'pin']; // an SSN masked on a receipt is the contract's own case (R8.5)
+const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|\bform\s+1099\b|\b1099-(?:nec|misc|int|div|r|k|b|g|s|sa|q|oid|patr)\b|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|\bpassport\s*(?:no\b|number|#)|driver'?s?\s+licen[cs]e/i;
+const VETO_COUNTS = ['medical', 'id', 'passport', 'pin'];
+const VETO_KINDS = new Set(Object.entries(COUNT_KEY_OF).filter(([, k]) => VETO_COUNTS.includes(k)).map(([kind]) => kind)); // an SSN masked on a receipt is the contract's own case (R8.5)
 
 export function createLocalPipeline({ localOcr, rules, model, verify, limits = {}, ...rest } = {}) {
   const { docMs, pageMs } = { ...PIPELINE_LIMITS, ...limits };
@@ -171,7 +172,8 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
     const t0 = Date.now();
     const left = () => docMs - (Date.now() - t0);
     try {
-      const ocr = await withTimeout(Promise.resolve().then(() => localOcr(buffer, { kind })), left());
+      const ocrAc = new AbortController();
+      const ocr = await withTimeout(Promise.resolve().then(() => localOcr(buffer, { kind, signal: ocrAc.signal })), left(), () => ocrAc.abort());
       if (ocr === TIMEOUT || !ocr || ocr.ok !== true || typeof ocr.text !== 'string') return held('vision_unavailable');
       const ruled = rules(ocr.text) ?? {};
       const ruleText = typeof ruled.text === 'string' ? ruled.text : null;
@@ -192,7 +194,9 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
       let route = routeForClass(m);
       if (route === 'held') return held(heldReasonForClass(m));
       const counts = Object.fromEntries(COUNT_KEYS.map((k) => [k, Number(ruled.counts?.[k]) || 0]));
-      if (route === 'cloud_text' && (VETO_COUNTS.some((k) => counts[k] > 0) || LOCAL_ONLY_MARKERS.test(ocr.text))) {
+      const spans = postFilterSpans(ruleText, m.spans);
+      if (route === 'cloud_text' && (VETO_COUNTS.some((k) => counts[k] > 0) || spans.some((x) => VETO_KINDS.has(x.kind))
+          || LOCAL_ONLY_MARKERS.test(ocr.text))) {
         return held('class_unknown'); // the model's class contradicts the document: never send it
       }
       // A value the model found but could not locate stays unmasked: never send that text anywhere.
@@ -202,7 +206,6 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
         return held('vision_unavailable');
       }
 
-      const spans = postFilterSpans(ruleText, m.spans);
       const { text, applied } = applySpans(ruleText, spans);
       for (const s of applied) { const key = COUNT_KEY_OF[s.kind]; if (key) counts[key] += 1; }
 
@@ -252,8 +255,14 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
 
   if (mode === 'shadow') {
     // today's path is returned as soon as it is ready; the local pipeline runs beside it and is never awaited
+    let inFlight = 0; // one shadow run at a time; extra runs are dropped so shadow work cannot pile up beside today's path
     const shadow = (orig, kind) => async (buffer, ...args) => {
-      try { Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}); } catch { /* never affects today's path */ }
+      if (inFlight < 1) {
+        inFlight += 1;
+        try {
+          Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}).finally(() => { inFlight -= 1; });
+        } catch { inFlight -= 1; /* never affects today's path */ }
+      }
       return orig(buffer, ...args);
     };
     return { ocrImagePdf: shadow(ocrImagePdf, 'pdf'), ocrImage: shadow(ocrImage, 'image') };

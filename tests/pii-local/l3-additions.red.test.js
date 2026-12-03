@@ -108,10 +108,13 @@ describe('L3.2 createLlamaServerManager: on-demand, SHA-checked, sandboxed, loop
     const { createLlamaServerManager } = await model();
     const m = tinyModel();
     const child = fakeChild();
-    const spawn = vi.fn(() => child);
+    let spawned = false; // the fake server answers only once our child is spawned (an earlier answer is an orphan: r2)
+    const spawn = vi.fn(() => { spawned = true; return child; });
+    const up = healthy();
+    const fetchAfterSpawn = vi.fn(async (...a) => { if (!spawned) return refused()(); return up(...a); });
     const mgr = createLlamaServerManager({
       binary: '/opt/homebrew/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089,
-      spawn, fetch: healthy(), startTimeoutMs: 300, pollMs: 10, ...over,
+      spawn, fetch: fetchAfterSpawn, startTimeoutMs: 300, pollMs: 10, ...over,
     });
     return { mgr, spawn, child, m };
   }

@@ -205,8 +205,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * On-demand llama-server. start() -> {ok:true, baseUrl} | {ok:false, reason:'local_model_unavailable'};
  * stop() is idempotent and kills the child once (SIGTERM, then SIGKILL after a grace period); health() follows the
  * Telemetry & Health Standard shape {module:'pii-local-model', status:'ok'|'stopped'|'failed', checks, model_sha} with
- * only a 12-char SHA prefix. Start fails fast when its own child exits (a
- * taken port makes llama-server exit), and is cancelled by a stop() that arrives while it runs.
+ * only a 12-char SHA prefix. Start refuses a port that already answers before
+ * spawn (port_in_use), fails fast when its own child exits, and is cancelled by a stop() that arrives while it runs.
  */
 export function createLlamaServerManager({
   binary, modelPath, sha256, port = 8089, spawn = nodeSpawn, fetch: fetchImpl = globalThis.fetch,
@@ -253,6 +253,10 @@ export function createLlamaServerManager({
       return fail(e?.code === 'E_MODEL_SHA_MISMATCH' ? 'model_sha_mismatch' : 'model_missing');
     }
     if (gen !== generation) return { ok: false, reason: 'local_model_unavailable' };
+    // Something already answering on our port (an orphan from an earlier run, maybe other weights) would answer our
+    // health poll before our own child fails with EADDRINUSE: refuse it, never talk to an unverified server.
+    if (await isHealthy()) return fail('port_in_use');
+    if (gen !== generation) return { ok: false, reason: 'local_model_unavailable' };
     let c;
     try {
       c = spawn(argv[0], argv.slice(1), { stdio: 'ignore' });
@@ -287,17 +291,19 @@ export function createLlamaServerManager({
     start() {
       if (!starting) {
         const gen = generation;
-        starting = doStart(gen).finally(() => { starting = null; });
+        const run = doStart(gen).finally(() => { if (starting === run) starting = null; });
+        starting = run;
       }
       return starting;
     },
     async stop() {
       generation += 1; // cancels a start() in flight
+      starting = null; // a start() after this stop() begins afresh
       killChild();
       if (state === 'ok') state = 'stopped';
     },
     health() {
-      const ids = ['model_sha_mismatch', 'model_missing', 'spawn_failed', 'start_timeout', 'server_exited'];
+      const ids = ['model_sha_mismatch', 'model_missing', 'port_in_use', 'spawn_failed', 'start_timeout', 'server_exited'];
       const checks = ids.map((id) => ({ id, ok: failure !== id }));
       return {
         module: 'pii-local-model',
