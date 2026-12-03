@@ -26,7 +26,6 @@ describe('false holds still open', () => {
     'EXAMPLE CO\nMember Name: Jane Roe   DOB: [REDACTED-DOB]\nTOTAL 3.00',
     'EXAMPLE CO\nAccount Holder: Jane Roe   SSN: XXX-XX-4321\nTOTAL 3.00',
     'ACME HARDWARE\nwww.acme.example\n100 Industrial Way\nTOTAL 3.00',
-    'EXAMPLE CO\nThank you for being a member\n\n12345678 items\nTOTAL 3.00',
     'EXAMPLE CO\nAccount Rep: Sam\nMember Since 2019\nAUTH 123456\nTOTAL 3.00',
   ])('ok: %j', async (t) => { expect((await run(t, t)).ok).toBe(true); });
 });
@@ -67,8 +66,9 @@ describe('lib#121 r1: the false-hold clears open no leak', () => {
 // cannot be told from a person's name without guessing. So a business word before the street on the same segment
 // never clears the line, and this false hold stays (accepted).
 describe('accepted false hold: HOLD wins', () => {
-  it('Acme Hardware LLC 100 Industrial Way is held', async () => {
-    const t = 'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00';
-    expect((await run(t, t)).ok).toBe(false);
-  });
+  // r2: 'being a member' + a number on a later line also stays held: the article exemption matched 'Plan A Member'.
+  it.each([
+    'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00',
+    'EXAMPLE CO\nThank you for being a member\n\n12345678 items\nTOTAL 3.00',
+  ])('held: %j', async (t) => { expect((await run(t, t)).ok).toBe(false); });
 });
