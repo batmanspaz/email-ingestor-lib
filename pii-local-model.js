@@ -14,7 +14,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
 
 export const MODEL_SPAN_KINDS = Object.freeze([
   'ssn', 'card', 'bank_account', 'routing', 'dob', 'efile_pin', 'agi', 'dl_id', 'passport', 'medical_id', 'diagnosis',
@@ -168,11 +168,16 @@ export function createLocalModelClient({ baseUrl, fetch: fetchImpl = globalThis.
 }
 
 // ── runtime ─────────────────────────────────────────────────────────────────────────────────────────
-/** sandbox-exec profile: everything allowed except the network, apart from binding/serving the loopback port. */
+/**
+ * sandbox-exec profile: everything allowed except the network (apart from binding/serving the loopback port) and
+ * process-fork. Denying fork keeps every process the server could run on the pid we spawned (exec keeps the pid), so
+ * the network-attempt scan below sees all of them. Smoke on pc-server 2026-12-03: llama-server 1.1.0 + Qwen3-4B started,
+ * served a completion under this profile with no children and no Sandbox denials.
+ */
 export function sandboxProfile(port) {
   const p = Number(port);
   return `(version 1)(allow default)(deny network*)(allow network-bind (local ip "localhost:${p}"))`
-    + `(allow network-inbound (local ip "localhost:${p}"))`;
+    + `(allow network-inbound (local ip "localhost:${p}"))(deny process-fork)`;
 }
 
 /** argv for spawn(argv[0], argv.slice(1)): sandboxed, 127.0.0.1 only, a local model file, never a download flag. */
@@ -201,11 +206,82 @@ export async function verifyModelFile(file, sha256) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ── network-attempt tripwire (#2945 L4b.4 v2, plan §11.18) ──────────────────────────────────────────────────────────
+export const SANDBOX_NET_PREDICATE = 'sender == "Sandbox" AND eventMessage CONTAINS "deny" AND eventMessage CONTAINS "network"';
+const NET_UNAVAILABLE = Object.freeze({ ok: false, reason: 'net_check_unavailable', count: null });
+// "[<N> duplicate report(s) for ]Sandbox: <name>(<pid>) deny(<n>) network-<op> <target>": the OPERATION must be a
+// network one ('network' inside a file path, e.g. a file-read of com.apple.networkextension.*.plist, is not). The kernel
+// rate-limits repeated identical violations into "<N> duplicate report(s) for ..." summary lines: one counts N (>= 1).
+// The logged <name> is NOT a filter: a compromised server can exec curl / nc under the same pid (the profile denies
+// fork, so it cannot get a new one). ANY network deny on a window pid counts; a reused pid can only add a false attempt.
+const DENY_LINE = /^(?:(\d+) duplicate reports? for )?Sandbox: .+\((\d+)\) deny\(\d+\) network[-\w]*(?:\s|$)/;
+/** Wait after the LAST exit before reading the log: Sandbox reporting is deferred. */
+export const NET_CHECK_SETTLE_MS = 2000;
+/** The scan starts this long before the earliest spawn (log timestamps are whole seconds in --start). */
+const NET_SCAN_LEAD_MS = 1000;
+const pad = (n) => String(n).padStart(2, '0');
+/** Local wall-clock 'YYYY-MM-DD HH:MM:SS', the form `log show --start` reads. */
+function logTime(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function defaultLogShow(argv) {
+  return new Promise((resolve, reject) => {
+    nodeExecFile('/usr/bin/log', argv, { timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      if (err) reject(new Error('log show failed')); else resolve(String(stdout));
+    });
+  });
+}
+const isMs = (v) => typeof v === 'number' && Number.isFinite(v);
+const validRecord = (r) => r && typeof r === 'object' && Number.isInteger(r.pid) && r.pid > 0 && isMs(r.spawnedAt)
+  && (r.exitedAt === null || (isMs(r.exitedAt) && r.exitedAt >= r.spawnedAt));
+
+/**
+ * Stateless network-attempt check over ONE window, given explicitly as records {pid, spawnedAt, exitedAt} (ms).
+ * Refuses (net_check_unavailable, log not read) unless every record has exited: a live server can still try. Waits
+ * settleMs counted from the last exit, then reads the unified log from min(spawnedAt) - 1 s up to now, scoped to the
+ * records' pids. -> {ok:true, count} | {ok:false, reason:'net_check_unavailable', count:null}. Never returns log text.
+ */
+export async function checkSandboxViolations({ records, settleMs = NET_CHECK_SETTLE_MS, logShow = defaultLogShow } = {}) {
+  if (!Array.isArray(records) || !records.every(validRecord)) return { ...NET_UNAVAILABLE };
+  if (!isMs(settleMs) || settleMs < 0) return { ...NET_UNAVAILABLE };
+  if (records.some((r) => r.exitedAt === null)) return { ...NET_UNAVAILABLE };
+  if (!records.length) return { ok: true, count: 0 }; // no server ran in the window: nothing could have tried
+  const from = Math.min(...records.map((r) => r.spawnedAt)) - NET_SCAN_LEAD_MS;
+  const wait = Math.max(...records.map((r) => r.exitedAt)) + settleMs - Date.now();
+  if (wait > 0) await sleep(wait);
+  const pids = [...new Set(records.map((r) => r.pid))];
+  const scope = pids.map((p) => `eventMessage CONTAINS "(${p})"`).join(' OR ');
+  const argv = ['show', '--style', 'ndjson', '--start', logTime(new Date(from)), '--predicate', `${SANDBOX_NET_PREDICATE} AND (${scope})`];
+  let out;
+  try { out = await logShow(argv); } catch { return { ...NET_UNAVAILABLE }; }
+  if (typeof out !== 'string') return { ...NET_UNAVAILABLE };
+  const want = new Set(pids);
+  let count = 0;
+  let finished = false;
+  for (const raw of out.split('\n')) {
+    const l = raw.trim();
+    if (!l) continue;
+    let j;
+    try { j = JSON.parse(l); } catch { return { ...NET_UNAVAILABLE }; }
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return { ...NET_UNAVAILABLE };
+    if (j.finished === 1 && typeof j.eventMessage !== 'string') { finished = true; continue; } // log(1)'s trailer
+    if (typeof j.eventMessage !== 'string') continue;
+    const m = DENY_LINE.exec(j.eventMessage);
+    if (m && want.has(Number(m[2]))) count += Math.max(1, Number(m[1]) || 1);
+  }
+  // without log(1)'s {"count":N,"finished":1} trailer the scan did not complete: cannot say "no attempts"
+  return finished ? { ok: true, count } : { ...NET_UNAVAILABLE };
+}
+
 /**
  * On-demand llama-server. start() -> {ok:true, baseUrl} | {ok:false, reason:'local_model_unavailable'};
  * stop() is idempotent and kills the child once (SIGTERM, then SIGKILL after a grace period); health() follows the
  * Telemetry & Health Standard shape {module:'pii-local-model', status:'ok'|'stopped'|'failed', checks, model_sha} with
- * only a 12-char SHA prefix. Start refuses a port that already answers before
+ * only a 12-char SHA prefix, plus net_attempts. Every spawned server leaves a record {pid, spawnedAt, exitedAt|null}
+ * (a crash records its exit too); windowRecords() hands out copies and checkNetAttempts({records}) scans exactly those
+ * (checkSandboxViolations): the caller owns the window. An ok scan forgets exactly the records it was given; an
+ * unavailable one keeps them (status degraded until they are scanned). net_attempts > 0 -> failed, and never decreases.
+ * Start refuses a port that already answers before
  * spawn (port_in_use), fails fast when its own child exits, and is cancelled by a stop() that arrives while it runs.
  */
 export function createLlamaServerManager({
@@ -222,6 +298,9 @@ export function createLlamaServerManager({
   let failure = null;
   let starting = null;
   let generation = 0;
+  const records = []; // one per spawned server: {pid, spawnedAt, exitedAt, unchecked}; never pruned mid-scan
+  let netAttempts = null; // null until a scan ran; never decreases (an attempt is never erased by a later clean scan)
+  let lastScanUnavailable = false;
 
   let exiting = null; // settles when the last child we killed has exited (bounded by killGraceMs); null when none is
   const killChild = () => {
@@ -286,9 +365,12 @@ export function createLlamaServerManager({
     }
     child = c;
     c.exited = false;
+    const rec = Number.isInteger(c.pid) && c.pid > 0 ? { pid: c.pid, spawnedAt: Date.now(), exitedAt: null, unchecked: false } : null;
+    if (rec) records.push(rec);
     c.on?.('error', () => { c.exited = true; }); // an async spawn error must never become an uncaught exception
     c.on?.('exit', () => {
       c.exited = true;
+      if (rec && rec.exitedAt === null) rec.exitedAt = Date.now(); // stop() and crashes alike
       if (child === c) { child = null; if (state === 'ok') { state = 'failed'; failure = 'server_exited'; } }
     });
     const deadline = Date.now() + startTimeoutMs;
@@ -322,14 +404,44 @@ export function createLlamaServerManager({
       killChild();
       if (state === 'ok') state = 'stopped';
     },
+    /** Copies of this manager's not-yet-scanned window records, oldest first. */
+    windowRecords() {
+      return records.map(({ pid, spawnedAt, exitedAt }) => ({ pid, spawnedAt, exitedAt }));
+    },
+    /** Scans the given records (the caller's window). The manager's own view of an exit wins over the copy's. */
+    async checkNetAttempts({ records: given, settleMs, logShow } = {}) {
+      const own = Array.isArray(given)
+        ? given.map((g) => records.find((r) => r.pid === g?.pid && r.spawnedAt === g?.spawnedAt) ?? null)
+        : null;
+      const scanned = own && own.every(Boolean)
+        ? own.map((r) => ({ pid: r.pid, spawnedAt: r.spawnedAt, exitedAt: r.exitedAt }))
+        : given; // records not from this manager: validated (and refused) by checkSandboxViolations
+      const r = await checkSandboxViolations({ records: scanned, settleMs, logShow });
+      if (r.ok) {
+        netAttempts = (netAttempts ?? 0) + r.count;
+        lastScanUnavailable = false;
+        for (const o of own ?? []) { const i = records.indexOf(o); if (i >= 0) records.splice(i, 1); }
+      } else {
+        lastScanUnavailable = true;
+        for (const o of own ?? []) if (o) o.unchecked = true; // kept: that window is still unproven
+      }
+      return r;
+    },
     health() {
       const ids = ['model_sha_mismatch', 'model_missing', 'port_in_use', 'spawn_failed', 'start_timeout', 'server_exited'];
       const checks = ids.map((id) => ({ id, ok: failure !== id }));
+      const shown = failure ? checks.filter((c) => !c.ok) : checks;
+      const unproven = lastScanUnavailable || records.some((r) => r.unchecked);
+      // any network attempt -> failed (outranks everything); an unchecked window -> degraded (never ok)
+      if (netAttempts !== null) shown.push({ id: 'net_attempts', ok: netAttempts === 0 });
+      if (unproven) shown.push({ id: 'net_check_unavailable', ok: false });
+      const status = netAttempts > 0 ? 'failed' : unproven && state !== 'failed' ? 'degraded' : state;
       return {
         module: 'pii-local-model',
-        status: state,
-        checks: failure ? checks.filter((c) => !c.ok) : checks,
+        status,
+        checks: shown,
         model_sha: String(sha256).slice(0, 12),
+        net_attempts: netAttempts,
       };
     },
   };
