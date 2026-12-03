@@ -9,8 +9,8 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { apiCalls, mockExistsSync, mockReadFileSync } = vi.hoisted(() => ({
-  apiCalls: [], mockExistsSync: vi.fn(), mockReadFileSync: vi.fn(),
+const { apiCalls, mockExistsSync, mockReadFileSync, mockRealpath } = vi.hoisted(() => ({
+  apiCalls: [], mockExistsSync: vi.fn(), mockReadFileSync: vi.fn(), mockRealpath: vi.fn((p) => p),
 }));
 
 vi.mock('googleapis', () => {
@@ -26,7 +26,8 @@ vi.mock('googleapis', () => {
   return { google: { auth: { OAuth2 }, gmail }, GoogleApis };
 });
 vi.mock('fs', () => {
-  const api = { existsSync: mockExistsSync, readFileSync: mockReadFileSync, appendFileSync: () => {}, mkdirSync: () => {} };
+  const realpathSync = Object.assign((p) => mockRealpath(p), { native: (p) => mockRealpath(p) });
+  const api = { existsSync: mockExistsSync, readFileSync: mockReadFileSync, realpathSync, appendFileSync: () => {}, mkdirSync: () => {} };
   return { default: api, ...api };
 });
 
@@ -46,6 +47,8 @@ const NON_STRING = [new String(EMILEE), [EMILEE], new String(CHARMING), [CHARMIN
 // Every account fromTokenFile must refuse before it opens any file: path-ish or non-string, hers or not.
 const BAD_NAMES = [
   `./${EMILEE}`, `x/../${EMILEE}`, `dir\\${EMILEE}`, `./${CHARMING}`, `x/../${CHARMING}`, `dir\\${CHARMING}`,
+  // Tier 2 r2 (#110): non-ASCII spellings (U+017F long s, fullwidth) can open her token file on case-insensitive APFS.
+  'emilee.\u017Ftone@collagesoup.com', 'charming\u017Famstudio@gmail.com', '\uFF45milee.stone@collagesoup.com', 'p\u00E1ul@collagesoup.com',
   '../paul@collagesoup.com', 'a/b@example.com', 'a\\b@example.com', '..', ...NON_STRING, 42, {},
 ];
 const OTHERS = ['paulallensteinberg@gmail.com', 'paul@collagesoup.com', 'collagesoup@gmail.com', 'pas@perfectcity.com', '', null, undefined];
@@ -57,6 +60,7 @@ const token = (scopes) => JSON.stringify({ refresh_token: 'FAKE', client_id: 'FA
 beforeEach(() => {
   apiCalls.length = 0;
   mockExistsSync.mockReset().mockReturnValue(true);
+  mockRealpath.mockReset().mockImplementation((p) => p);
   mockReadFileSync.mockReset().mockImplementation(() => token([READONLY]));
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -69,6 +73,8 @@ describe('the hard-coded list', () => {
   it('isForcedReadOnlyAccount knows every spelling, and no other mailbox (collagesoup@gmail.com is not Amy\'s)', () => {
     for (const a of SPELLINGS) expect(isForcedReadOnlyAccount(a), a).toBe(true);
     for (const a of NON_STRING) expect(isForcedReadOnlyAccount(a), String(a)).toBe(true);
+    // NFKC + case fold: compatibility spellings of her address are hers (fail closed)
+    for (const a of ['emilee.\u017Ftone@collagesoup.com', 'charming\u017Famstudio@gmail.com', '\uFF25MILEE.STONE@COLLAGESOUP.COM']) expect(isForcedReadOnlyAccount(a), a).toBe(true);
     for (const a of OTHERS) expect(isForcedReadOnlyAccount(a), String(a)).toBe(false);
   });
 });
@@ -121,6 +127,13 @@ describe('fromTokenFile forces readOnly AND the exact-gmail.readonly scope check
     for (const opts of [undefined, {}, { readOnly: false }]) {
       expect(() => GmailClient.fromTokenFile(EMILEE, 'collagesoup', opts)).toThrow(ReadOnlyScopeError);
     }
+  });
+  it('Tier 2 r2: forcing follows the token file actually opened (realpath, case-insensitive), e.g. a symlink to hers', () => {
+    mockRealpath.mockImplementation(() => '/creds/Emilee.Stone@CollageSoup.com.json');
+    const c = GmailClient.fromTokenFile('paul@collagesoup.com', 'collagesoup');
+    expect(c.readOnly).toBe(true);
+    mockReadFileSync.mockImplementation(() => token([MODIFY]));
+    expect(() => GmailClient.fromTokenFile('paul@collagesoup.com', 'collagesoup')).toThrow(ReadOnlyScopeError);
   });
   it('control: another account with a modify token still builds a writable client', () => {
     mockReadFileSync.mockImplementation(() => token([MODIFY]));
