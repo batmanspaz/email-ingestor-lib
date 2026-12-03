@@ -251,9 +251,22 @@ export const R2_BOLD_DATES = Object.freeze(['**12/03/2026**', '*12/03/2026*', '*
 export const R2_EIN_LABELS = Object.freeze(['TIN', "PAYER'S TIN", 'Taxpayer Identification Number', 'Taxpayer ID Number', "Payer's Taxpayer ID Number"]);
 export const R2_EINS = Object.freeze(['98-7654321', '12-3456789']);
 
-/** Round 2 leak combinations. */
+// ── lib#129 Tier 2 round 3 (2026-12-03, final): a lone star / bullet between the label and the value is a marker.
+export const L129R3_LONE_MARKER = Object.freeze([
+  'SSN * 123-45-6789', 'SSN * 123456789', 'SSN * 12345678X', 'Social Security Number * 123-45-67XX',
+  'Social Security Number * 12345XXXX', 'SSN: ** 123-45-6789', 'SSN (*) 123-45-6789', 'SSN - * 123-45-6789',
+  '**SSN:** * 123-45-6789', 'SSN:\n* 123456789', 'SSN: • 123-45-678X', '**SSN**-123-45-678X',
+]);
+export const R3_LONE_MARKERS = Object.freeze(['*', '**', '***', '•']);
+export const R3_LONE_SEPS = Object.freeze([' ', ': ', ':\n', ' | ']);
+export const R3_LONE_VALUES = Object.freeze(['123-45-6789', '123456789', '12345678X', '123-45-67XX', '12345XXXX', '123 45 678X', 'XXX-X5-6789']);
+
+/** Round 2 leak combinations (round 3: + a lone marker between the label and the value). */
 export function comboLeaksR2() {
   const out = [];
+  for (const l of COMBO_LABELS) for (const sep of R3_LONE_SEPS) for (const mk of R3_LONE_MARKERS) {
+    for (const v of R3_LONE_VALUES) out.push(`${l}${sep}${mk} ${v}`);
+  }
   for (const l of R2_LINE_BREAK_LABELS) for (const d of COMBO_DECORATIONS) for (const m of COMBO_MASKS) out.push(d(l, m.join('-')), d(l, m.join('')));
   for (const l of COMBO_LABELS) for (const p of R2_DATE_PREFIXES) for (const dt of R2_DATES) for (const tm of R2_TIMES) {
     for (const s of R2_DATE_VALUE_SEPS) for (const m of COMBO_MASKS) out.push(`${l} ${p}${dt}${tm}${s}${m.join('-')}`);

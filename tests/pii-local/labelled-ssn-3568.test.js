@@ -8,7 +8,7 @@ import {
   LABELLED_LEAKS, CLEAN, R3_F1, R3_F2, R3_F3,
   L129_F1_SSN_AFTER_DATE, L129_F2_DOTTED_LABELS, I418_F1_VALUE_EMPHASIS, I418_F2_LAST4_CLEAN, comboLeaks, comboClean,
   L129R2_F1_LABEL_LINE_BREAK, L129R2_F2_DATE_THEN_PUNCT, L129R2_F3_TAXPAYER_ID_EIN_CLEAN, L129R2_F4_MASK_AND_BOLD_DATE_CLEAN,
-  comboLeaksR2, comboCleanR2,
+  comboLeaksR2, comboCleanR2, L129R3_LONE_MARKER,
 } from './support/labelled-ssn-corpus-3568.mjs';
 import { SSN_LABEL_ALTERNATION } from '../../pii-rules.js';
 
@@ -80,8 +80,10 @@ describe('lib#129 Tier 2 round 2', () => {
     const missed = all.filter((t) => countLabelledSsn(t) === 0);
     expect(missed.slice(0, 25), `${missed.length} of ${all.length} missed`).toEqual([]);
   });
+  it.each(L129R3_LONE_MARKER)('round 3: a lone star / bullet between label and value is a marker: %j', (t) => expect(countLabelledSsn(t)).toBeGreaterThan(0));
   it('every round-2 clean combination stays 0 (failures listed)', () => {
     const all = comboCleanR2();
+    expect(all.length).toBeGreaterThan(3_000);
     const flagged = all.filter((t) => countLabelledSsn(t) !== 0);
     expect(flagged.slice(0, 25), `${flagged.length} of ${all.length} flagged`).toEqual([]);
   });
