@@ -17,7 +17,7 @@ import { randomBytes } from 'crypto';
 import {
   guardGmailApi, denyWrite, emitDenial, ReadOnlyScopeError, TokenFileInvalidError, TokenFileMissingError,
   RefreshTokenMissingError, OAuthClientFileError, READONLY_SCOPE, safeScopeList, isForcedReadOnlyAccount,
-  InvalidAccountNameError, guardForcedIdentity,
+  InvalidAccountNameError, guardForcedIdentity, isSafeAccountName,
 } from './readonly-guard.js';
 
 const CRED_DIR = path.join(os.homedir(), 'claude/shared/config/credentials');
@@ -370,9 +370,10 @@ export class GmailClient {
     // OAuth client minted it, which decides where the client creds come from.
     // Errors never name this path: it embeds the unmasked address. Each failure has its own code
     // (TOKEN_FILE_MISSING / TOKEN_FILE_INVALID / REFRESH_TOKEN_MISSING; see readonly-guard.js).
-    // #3407 Tier 2 r1: the account becomes part of a credentials path. A non-string, or one with a path separator or
-    // '..', could open another account's token (e.g. './<Amy's address>') without the read-only forcing below.
-    if (typeof account !== 'string' || /[\\/]/.test(account) || account.includes('..')) throw new InvalidAccountNameError();
+    // #3407 (Tier 2 r1/r2): the account becomes part of a credentials path. A non-string, a non-ASCII spelling (e.g.
+    // U+017F, which opens the same file on case-insensitive APFS) or one with a path separator or '..' could open
+    // another account's token without the read-only forcing below: refused before any file is touched.
+    if (!isSafeAccountName(account)) throw new InvalidAccountNameError();
     const tokenFile = path.join(CRED_DIR, `${account}.json`);
     const accountLabel = opts?.accountLabel;
     if (!fs.existsSync(tokenFile)) throw new TokenFileMissingError(account, accountLabel);
@@ -385,9 +386,13 @@ export class GmailClient {
     if (!refreshToken) throw new RefreshTokenMissingError(account, accountLabel);
 
     // #3407: forced for Amy's mailboxes, so their token must be exactly gmail.readonly whatever the caller passes.
-    // Forced from the argument AND from the token file actually opened (belt and braces with the name check above).
+    // Forced from the argument AND from the file the token really comes from: the realpath (native: the on-disk name
+    // and case) of the token file, so a symlink or a differently-cased name pointing at her token is forced too.
+    // isForcedReadOnlyAccount compares case-insensitively (NFKC + case fold).
+    let realTokenFile = tokenFile;
+    try { realTokenFile = (fs.realpathSync.native || fs.realpathSync)(tokenFile); } catch { /* unresolvable: the path as given */ }
     const readOnly = opts?.readOnly === true || isForcedReadOnlyAccount(account)
-      || isForcedReadOnlyAccount(path.basename(tokenFile).replace(/\.json$/i, ''));
+      || isForcedReadOnlyAccount(path.basename(realTokenFile).replace(/\.json$/i, ''));
     if (readOnly) assertReadOnlyScopes(account, tokenData, accountLabel);
 
     const { clientId, clientSecret } = resolveClientCredentials(tokenData, accountLabel);

@@ -71,6 +71,11 @@ function attachLabel(err, label) {
  * check. Hard-coded on purpose: no config, env or option can make them writable. collagesoup@gmail.com is the shared
  * store inbox, NOT one of Amy's: it is deliberately absent.
  */
+/** A plain printable-ASCII account name with no path separator and no '..' (fromTokenFile's precondition). */
+export function isSafeAccountName(account) {
+  return typeof account === 'string' && /^[\x21-\x7E]+$/.test(account) && !/[\\/]/.test(account) && !account.includes('..');
+}
+
 export const FORCED_READ_ONLY_ACCOUNTS = Object.freeze(['emilee.stone@collagesoup.com', 'charmingsamstudio@gmail.com']);
 
 /**
@@ -83,7 +88,9 @@ function canonicalAccount(account) {
   const s = String(account ?? '').trim();
   const m = s.match(/<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
   // A path spelling ('./addr', 'x/../addr', 'dir\\addr') names the same token file under CRED_DIR: keep its last segment.
-  const e = (m ? m[1] : s).split(/[\\/]/).pop().trim().toLowerCase();
+  // NFKC + case fold (twice: folding can produce a decomposable form), so compatibility spellings such as the long s
+  // U+017F or fullwidth letters map to the ASCII address they would open on a case-insensitive file system.
+  const e = (m ? m[1] : s).split(/[\\/]/).pop().trim().normalize('NFKC').toLowerCase().normalize('NFKC').toLowerCase();
   const at = e.lastIndexOf('@');
   if (at < 1) return e;
   let local = e.slice(0, at).split('+')[0];
@@ -109,12 +116,13 @@ export function isForcedReadOnlyAccount(account) {
 }
 
 /**
- * Thrown by GmailClient.fromTokenFile() when the account is not a plain string, or contains a path separator or
- * '..' (it becomes part of a credentials path). Fixed message: never the value, never an address (#3407 Tier 2 r1).
+ * Thrown by GmailClient.fromTokenFile() when the account is not a plain printable-ASCII string, or contains a path
+ * separator or '..' (it becomes part of a credentials path; a non-ASCII spelling such as U+017F can open another
+ * account's file on a case-insensitive file system). Fixed message: never the value, never an address (#3407).
  */
 export class InvalidAccountNameError extends Error {
   constructor() {
-    super('account must be a plain address string with no path separators or ".." (refusing to resolve a token file)');
+    super('account must be a plain printable-ASCII address with no path separators or ".." (refusing to resolve a token file)');
     this.name = 'InvalidAccountNameError';
     this.code = 'INVALID_ACCOUNT_NAME';
   }
