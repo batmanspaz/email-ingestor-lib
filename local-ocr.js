@@ -176,25 +176,30 @@ function readState(file) {
   try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
   return shapeOk(j) ? { st: normalize(j) } : { corrupt: true };
 }
+/** Canonical ISO-8601 UTC as Date#toISOString writes it; anything else is never compared as a time. */
+const isIso = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === s;
+/** A state timestamp that can be compared against: canonical ISO and not ahead of `nowMs` at all. */
+const trusted = (s, nowMs) => isIso(s) && Date.parse(s) <= nowMs;
 const later = (a, b) => (a == null ? b : b == null ? a : b > a ? b : a);
 /**
  * One run's change as data (so it can be written to the sidecar and folded in later), merged by its timestamp: a change
  * can arrive after newer ones are already in the state (a sidecar line, or a writer that waited for the lock), and an
- * older change must never override newer state. Timestamps only move forward. An older success clears no counter (the
- * newer attempts on record came after it and may be failures: fail closed). An older failure counts only when it came
- * after the last success, and is reported as last_failure only when it is the newest attempt.
+ * older change must never override newer state. Fail closed throughout:
+ *   a failure ALWAYS counts, unless the last success is TRUSTED (canonical, not ahead of nowMs) and strictly later;
+ *   a success clears the counters only when it is strictly later than a trusted last attempt (or there is none);
+ *   timestamps only move forward. A clock that stepped back therefore never hides a failure (#3553 r2).
  */
-function applyChange(st, ev) {
-  // Ties (two processes, same millisecond) fail closed: a tied success clears nothing, a tied failure counts.
+function applyChange(st, ev, nowMs = Date.now()) {
   if (ev.t === 'ok') {
     st.lastSuccessAt = later(st.lastSuccessAt, ev.at);
-    if (st.lastAttemptAt == null || ev.at > st.lastAttemptAt) { st.consecutiveFailures = 0; st.consecutiveContentFailures = 0; }
+    if (st.lastAttemptAt == null || (trusted(st.lastAttemptAt, nowMs) && ev.at > st.lastAttemptAt)) { st.consecutiveFailures = 0; st.consecutiveContentFailures = 0; }
   } else {
-    if (st.lastSuccessAt == null || ev.at >= st.lastSuccessAt) {
+    const clearedBySuccess = trusted(st.lastSuccessAt, nowMs) && st.lastSuccessAt > ev.at;
+    if (!clearedBySuccess) {
       if (STREAK_CAUSES.has(ev.cause)) st.consecutiveContentFailures += 1;
       else if (!CONTENT_CAUSES.has(ev.cause)) st.consecutiveFailures += 1;
     }
-    if (st.lastAttemptAt == null || ev.at >= st.lastAttemptAt || st.lastFailure == null) st.lastFailure = ev.cause;
+    if (!trusted(st.lastAttemptAt, nowMs) || ev.at >= st.lastAttemptAt || st.lastFailure == null) st.lastFailure = ev.cause;
   }
   st.lastAttemptAt = later(st.lastAttemptAt, ev.at);
 }
@@ -213,6 +218,12 @@ function listClaims(file) {
   return out;
 }
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/** A claim older than this is adopted whatever its pid says (pid reuse, another user's pid, no pid in the name). */
+const CLAIM_ADOPT_AGE_MS = 10 * 60_000;
+function claimOrphaned(c, nowMs) {
+  if (c.pid === process.pid || (c.pid != null && !pidAlive(c.pid))) return true;
+  try { return nowMs - fs.statSync(c.path).mtimeMs > CLAIM_ADOPT_AGE_MS; } catch { return false; }
+}
 /** Pending changes in a sidecar, oldest first. A line that does not parse counts as an engine failure (fail closed). */
 function parseSidecar(raw, mtimeIso) {
   const out = [];
@@ -220,7 +231,7 @@ function parseSidecar(raw, mtimeIso) {
     if (!line.trim()) continue;
     let e;
     try { e = JSON.parse(line); } catch { e = null; }
-    const valid = e && typeof e === 'object' && typeof e.at === 'string' &&
+    const valid = e && typeof e === 'object' && isIso(e.at) &&
       (e.t === 'ok' || (e.t === 'held' && typeof e.cause === 'string' && CAUSE_RE.test(e.cause)));
     out.push(valid ? { t: e.t, at: e.at, ...(e.t === 'held' ? { cause: e.cause } : {}) } : { t: 'held', cause: 'sidecar_corrupt', at: mtimeIso });
   }
@@ -256,23 +267,27 @@ function record(file, ev) {
   if (!file) return;
   try {
     withLock(file, () => {
-      // Adopt claims no live writer is folding: this process's own leftovers (it folds one at a time, under the lock)
-      // and those of dead writers. Then claim the sidecar (atomic rename to a unique name), so a failing writer
+      // Adopt claims no live writer is folding: this process's own leftovers (it folds one at a time, under the lock),
+      // those of dead writers, and any claim older than CLAIM_ADOPT_AGE_MS. Then claim the sidecar (atomic rename to a unique name), so a failing writer
       // appending meanwhile starts a new one, not lost. Claims stay readable by health readers until the state that
       // includes them is in place; if this fold fails they are left as they are, for the next writer to adopt.
       const side = sidecarOf(file);
+      const nowMs = Date.now();
       const claims = [];
       for (const c of listClaims(file)) {
-        if (c.pid !== process.pid && (c.pid == null || pidAlive(c.pid))) continue;
+        if (!claimOrphaned(c, nowMs)) continue;
         try { claims.push({ path: c.path, raw: fs.readFileSync(c.path, 'utf8') }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
       }
       const mine = `${side}.${process.pid}.${randomUUID()}.claim`;
       try { fs.renameSync(side, mine); claims.push({ path: mine, raw: fs.readFileSync(mine, 'utf8') }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
       const nowIso = new Date().toISOString();
       const pending = claims.flatMap((c) => parseSidecar(c.raw, nowIso)).sort(byAt);
-      const st = readState(file)?.st ?? FRESH(); // missing or corrupt: start fresh, never build on a damaged file
-      for (const p of pending) applyChange(st, p);
-      applyChange(st, ev);
+      // Missing, corrupt, or a timestamp that is not canonical ISO / lies more than MAX_CLOCK_SKEW_MS ahead: start fresh,
+      // never build on a damaged file (a bad timestamp would otherwise stick: timestamps only move forward).
+      let st = readState(file)?.st ?? FRESH();
+      if (['lastSuccessAt', 'lastAttemptAt'].some((k) => st[k] != null && !trusted(st[k], nowMs + MAX_CLOCK_SKEW_MS))) st = FRESH();
+      for (const p of pending) applyChange(st, p, nowMs);
+      applyChange(st, ev, nowMs);
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
       fs.renameSync(tmp, file);
@@ -370,7 +385,7 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
     if (pendingFiles) {
       checks.push({ id: 'state_persist_failed', ok: false });
       st = { ...st };
-      for (const p of pending.sort(byAt)) applyChange(st, p);
+      for (const p of pending.sort(byAt)) applyChange(st, p, now);
     }
     try { fs.accessSync(path.dirname(file), fs.constants.W_OK); } catch { checks.push({ id: 'state_dir_unwritable', ok: false }); }
   } else st = { ...FRESH(), ...STATS };
@@ -389,7 +404,7 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
   if (st.consecutiveContentFailures >= CONTENT_STREAK_STALE) stale.push('content_failures_without_success');
   const age = (t) => now - Date.parse(t);
   // A timestamp that does not parse, or lies more than MAX_CLOCK_SKEW_MS ahead, proves nothing (never a recent success).
-  const badTs = ['lastSuccessAt', 'lastAttemptAt'].some((k) => st[k] != null && !(age(st[k]) >= -MAX_CLOCK_SKEW_MS));
+  const badTs = ['lastSuccessAt', 'lastAttemptAt'].some((k) => st[k] != null && !(isIso(st[k]) && age(st[k]) >= -MAX_CLOCK_SKEW_MS));
   if (badTs) checks.push({ id: 'bad_timestamp', ok: false });
   let idle = null;
   if (badTs) { /* ages are meaningless; bad_timestamp already makes it not ok */ }

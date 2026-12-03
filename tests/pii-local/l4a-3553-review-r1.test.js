@@ -99,7 +99,9 @@ describe('SHOULD: an older change never overrides newer state', () => {
     writeState(stateFile, { lastSuccessAt: T0, lastAttemptAt: T2, lastFailure: 'timeout', consecutiveFailures: 1 });
     resetLocalOcrStats();
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.parse(T1)); // the success was stamped at T1, the lock came later
+    // the success was stamped 1 s before T2, the lock came later (r2: a state more than MAX_CLOCK_SKEW_MS ahead
+    // of the writer is corrupt and restarts fresh, so the older-own-change case is within the skew bound)
+    vi.setSystemTime(Date.parse(T2) - 1000);
     await runLocalOcr(Buffer.from('x'), { deps: deps(stateFile, okRun()) });
     vi.useRealTimers();
     const f = readFile(stateFile);
