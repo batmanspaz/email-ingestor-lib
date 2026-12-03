@@ -31,6 +31,7 @@ const XSCRIPT = {
   'О': 'O', 'о': 'o', 'І': 'I', 'і': 'i', 'Ӏ': 'I', 'ӏ': 'l', 'Ѕ': 'S', 'ѕ': 's', 'В': 'B', 'Т': 'T', 'А': 'A', 'З': '3',
   'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P', 'Օ': 'O', 'օ': 'o',
 };
+const FILLERS = /[\u2800\u3164\u115F\u1160\uFFA0]/g;
 const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
 /**
  * NFKC, ASCII digits, cross-script lookalikes -> Latin, dash-likes -> '-', odd spaces -> ' '. Every invisible
@@ -39,7 +40,7 @@ const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
  */
 export function normalise(text) {
   let t = String(text ?? '').normalize('NFKC');
-  t = t.replace(/[\u2800\u3164\u115F\u1160\uFFA0]/g, ' '); // blank fillers (Braille, Hangul) are spaces
+  t = t.replace(FILLERS, ' '); // blank fillers (Braille, Hangul) are spaces; findPrivateValues also scans them deleted
   t = t.replace(/[\p{Cf}\p{Mn}\p{Me}\r]/gu, '');
   t = t.replace(XSCRIPT_RE, (c) => XSCRIPT[c]);
   // MICR (check line) symbols: transit, amount, on-us, dash become spaces so their numbers stand alone.
@@ -137,7 +138,7 @@ const L = {
   dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day)|born)(?![a-z])/gi,
   medical_id: /(?<![A-Za-z])(?:member|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
   passport: /(?<![A-Za-z])pass?p?ort(?![a-z])/gi,
-  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dl|cdl(?=\s*(?:#|:|no\b|number))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
+  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dl|cdl(?=\s*(?:#|:|no\b|number|(?:licen[cs]e\s+)?[A-Za-z]{0,2}\d))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
   agi: /(?<![A-Za-z])(?:prior[\s-]*year|py|last[\s-]*year'?s?)\s+(?:agi|adjusted\s+gross)/gi, // contract: prior-year AGI only
   diagnosis: /(?<![A-Za-z])(?:dx|icd(?:[\s-]*10(?:[\s-]*cm)?)?|diagnos[ie]s|cpt|procedure(?:\s+code)?)(?![a-z])/gi,
@@ -184,24 +185,26 @@ function contractorLicence(t, at) {
  * only under its own column: up to where the next label on the header row starts.
  */
 function labelWindow(t, from, kind, labelStart = from) {
-  let eol = t.indexOf('\n', from);
-  if (eol < 0) eol = t.length;
+  // bounded search: a label far from its line end never reads on (and never scans the whole line: no O(n^2))
+  let eol = t.slice(from, from + MAX_WINDOW + 1).indexOf('\n');
+  eol = eol < 0 ? Math.min(t.length, from + MAX_WINDOW + 1) : from + eol;
+  const atLineEnd = eol < t.length && t[eol] === '\n';
   const full = t.slice(from, Math.min(eol, from + MAX_WINDOW));
   let nl = full.length;
   for (const re of ALL_LABELS) { re.lastIndex = 0; const m = re.exec(full); if (m && m.index > 0 && m.index < nl) nl = m.index; }
   const head = full.slice(0, nl);
   let win = /\d/.test(head) ? head : full;
   const rest = head.replace(/(?<![A-Za-z])(?:number|no\.?|num|#|id)(?![a-z])/gi, '');
-  if (kind !== 'efile_pin' && eol < t.length && !/\d/.test(full) && (LABEL_ONLY_REST.test(rest) || !/:/.test(head))) {
+  if (kind !== 'efile_pin' && atLineEnd && !/\d/.test(full) && (LABEL_ONLY_REST.test(rest) || !/:/.test(head))) {
     let ns = eol + 1;
     for (let skip = 0; skip < 2 && ns < t.length && t[ns] === '\n'; skip++) ns += 1; // a blank line under the label
-    let ne = t.indexOf('\n', ns);
-    if (ne < 0) ne = t.length;
-    const lineStart = t.lastIndexOf('\n', labelStart - 1) + 1;
+    let ne = t.slice(ns, ns + MAX_WINDOW + 1).indexOf('\n');
+    ne = ne < 0 ? Math.min(t.length, ns + MAX_WINDOW) : ns + ne;
+    const lineStart = t.lastIndexOf('\n', labelStart - 1) + 1; // only reached for labels near their line end
     const colStart = Math.max(0, labelStart - lineStart - 2);
     const colEnd = nl < full.length ? from + nl - lineStart - 1 : undefined;
     // the cells (runs split on 2+ spaces) that START inside this label's column
-    const next = t.slice(ns, ne);
+    const next = t.slice(ns, Math.min(ne, ns + MAX_WINDOW));
     if (colEnd === undefined) {
       win = `${head}\n${next}`; // one label on the row: its value may sit anywhere on the next line
     } else {
@@ -216,7 +219,10 @@ function labelWindow(t, from, kind, labelStart = from) {
  * Every private value in `text`, as {kind, value} where value is the comparison key (digits, or the MBI).
  * `text` should already be masked-out (masks replaced by spaces) when scanning redacted output.
  */
-export function findPrivateValues(text) {
+export function findPrivateValues(text, again = true) {
+  // A blank filler may stand for a space ('987\u280065\u28004321') or for nothing ('98\u31647-65-4321'): scan both.
+  const extra = again && FILLERS.test(String(text ?? '')) ? findPrivateValues(String(text).replace(FILLERS, ''), false) : [];
+  FILLERS.lastIndex = 0;
   const folded = foldConfusions(text);
   const raw = normalise(text);
   const found = [];
@@ -228,12 +234,12 @@ export function findPrivateValues(text) {
   // A letter from another script inside a long digit token: an evasion, not text.
   for (const m of raw.matchAll(/\S+/g)) {
     if (/[^\x00-\x7F]/.test(m[0]) && /\p{L}/u.test(m[0].replace(/[A-Za-z]/g, '')) && (m[0].match(/\d/g) || []).length >= 5
-      && (m[0].match(/\d/g) || []).length / m[0].length >= 0.8) add('unknown', onlyDigits(m[0]));
+      && (m[0].match(/\d/g) || []).length / (m[0].match(/[\p{L}\p{N}]/gu) || [1]).length >= 0.8) add('unknown', onlyDigits(m[0]));
   }
   for (const m of folded.matchAll(SSN_SHAPE)) {
     // 'Store 452 12/2026' (a space then a slash) and a column '104\n12\n2026' (a year) are not SSNs
     const core = (x) => x.replace(/\s/g, '');
-    if (core(m[1]) !== core(m[2]) && /[./~_]/.test(core(m[1]) + core(m[2]))) continue;
+    if (/^\s+$/.test(m[1]) && core(m[2]) === '/') continue; // 'Store 452 12/2026'
     if (/\n/.test(m[1] + m[2]) && !core(m[1] + m[2]) && /^(?:19|20)\d\d$/.test(m[0].slice(-4))) continue;
     add('ssn', onlyDigits(m[0]));
   }
@@ -298,6 +304,7 @@ export function findPrivateValues(text) {
       }
     }
   }
+  for (const v of extra) add(v.kind, v.value);
   return found;
 }
 
