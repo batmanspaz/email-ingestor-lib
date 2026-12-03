@@ -2,6 +2,7 @@
 // SYNTHETIC values only.
 import { describe, it, expect } from 'vitest';
 import { maskText } from '../../pii-rules.js';
+import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
 
 describe('table-header pass does not mask keep-list values', () => {
   it.each([
@@ -171,11 +172,10 @@ describe('r3 final (Fable): spaced cards followed by more 4-digit groups', () =>
 });
 
 describe('r3 final (Fable): stacked header lines stay linear', () => {
-  it('100 header lines over 100 rows, repeated to ~290KB, under 2s', () => {
+  // Was "~290KB under 2s": runner-dependent (6.7 s on the CI runner, 1.1 s on pc-server, both quadratic). #2945 L4a
+  // pins the growth instead (support/scaling.mjs): 4x the input must cost under 8x the time.
+  it('100 header lines over 100 rows, repeated: 73KB -> 292KB grows linearly', () => {
     const block = 'SSN   DOB\n'.repeat(100) + '987-65-4321   01/02/1980\n'.repeat(100) + '\n';
-    const s = block.repeat(Math.ceil(290000 / block.length));
-    const t = Date.now();
-    maskText(s);
-    expect(Date.now() - t).toBeLessThan(2000);
+    expect(growth4x(maskText, (n) => block.repeat(Math.ceil(n / block.length)), 73_000)).toBeLessThan(LINEAR_4X_MAX);
   });
 });
