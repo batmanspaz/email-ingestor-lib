@@ -1,5 +1,5 @@
-// #2945 L3a follow-ups (tasks.db follow-up, due 2026-12-09). Pinned from the lib#111 round-3 re-check, which hit the
-// dev-rules §10.1 review cap: these stay RED until the follow-up PR fixes them. Synthetic values only.
+// #2945 L3a follow-ups (tasks.db #3544). Pinned RED from the lib#111 round-3 re-check, which hit the
+// dev-rules §10.1 review cap; GREEN since L4a (interval index, linear mask assembly, SSN-dash-SSN, table cell shape). Synthetic only.
 import { describe, it, expect } from 'vitest';
 import { maskText } from '../../pii-rules.js';
 import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
