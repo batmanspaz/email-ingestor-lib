@@ -211,12 +211,12 @@ const NET_UNAVAILABLE = Object.freeze({ ok: false, reason: 'net_check_unavailabl
 // "[<N> duplicate report(s) for ]Sandbox: <name>(<pid>) deny(<n>) network-<op> <target>": the OPERATION must be a
 // network one ('network' inside a file path, e.g. a file-read of com.apple.networkextension.*.plist, is not). The kernel
 // rate-limits repeated identical violations into "<N> duplicate report(s) for ..." summary lines: one counts N (>= 1).
-// <name> is the process name the kernel logs: sandbox-exec execs the binary under the same pid, so it is the binary's
-// file name (checked on pc-server). A pid reused by another process never matches that name.
-const DENY_LINE = /^(?:(\d+) duplicate reports? for )?Sandbox: (.+)\((\d+)\) deny\(\d+\) network[-\w]*(?:\s|$)/;
-const PROC_NAME = /^[A-Za-z0-9._+-]{1,64}$/;
-/** The logged name is the expected one, or a kernel-truncated prefix of it (MAXCOMLEN: 15+ chars). */
-const nameMatches = (logged, expected) => logged === expected || (logged.length >= 15 && expected.startsWith(logged));
+// The logged <name> is NOT a filter (r2): a compromised server can exec curl / nc under the same pid, and the kernel
+// then logs that name. ANY network deny on an in-scope pid counts. A reused pid can only add a false attempt (fails
+// safe); per-window scoping in the manager keeps that rare.
+const DENY_LINE = /^(?:(\d+) duplicate reports? for )?Sandbox: .+\((\d+)\) deny\(\d+\) network[-\w]*(?:\s|$)/;
+/** Default wait before reading the log: Sandbox reporting is deferred. Callers may pass their own settleMs. */
+export const NET_CHECK_SETTLE_MS = 2000;
 const pad = (n) => String(n).padStart(2, '0');
 /** Local wall-clock 'YYYY-MM-DD HH:MM:SS', the form `log show --start` reads. */
 function logTime(d) {
@@ -234,13 +234,12 @@ function defaultLogShow(argv) {
  * Sandbox reporting is DEFERRED (and rate-limited into duplicate-report summaries): a scan right after the server stops
  * can miss its last denials. The caller waits before scanning; settleMs does that wait here (the consume wiring, L4d/e,
  * picks the value).
- * @param {{since:Date|number|string, pids:number[], processName?:string, settleMs?:number,
+ * @param {{since:Date|number|string, pids:number[], settleMs?:number,
  *   logShow?:(argv:string[])=>Promise<string>}} o
  * @returns {Promise<{ok:true, count:number}|{ok:false, reason:'net_check_unavailable', count:null}>}
  */
-export async function checkSandboxViolations({ since, pids, processName = 'llama-server', settleMs = 0, logShow = defaultLogShow } = {}) {
+export async function checkSandboxViolations({ since, pids, settleMs = NET_CHECK_SETTLE_MS, logShow = defaultLogShow } = {}) {
   if (!Array.isArray(pids) || pids.some((p) => !Number.isInteger(p) || p < 1)) return { ...NET_UNAVAILABLE };
-  if (typeof processName !== 'string' || !PROC_NAME.test(processName)) return { ...NET_UNAVAILABLE };
   if (typeof settleMs !== 'number' || !Number.isFinite(settleMs) || settleMs < 0) return { ...NET_UNAVAILABLE };
   const start = since instanceof Date ? since : (typeof since === 'number' || typeof since === 'string' ? new Date(since) : null);
   if (!start || !Number.isFinite(start.getTime())) return { ...NET_UNAVAILABLE };
@@ -263,7 +262,7 @@ export async function checkSandboxViolations({ since, pids, processName = 'llama
     if (j.finished === 1 && typeof j.eventMessage !== 'string') { finished = true; continue; } // log(1)'s trailer
     if (typeof j.eventMessage !== 'string') continue;
     const m = DENY_LINE.exec(j.eventMessage);
-    if (m && want.has(Number(m[3])) && nameMatches(m[2], processName)) count += Math.max(1, Number(m[1]) || 1);
+    if (m && want.has(Number(m[2]))) count += Math.max(1, Number(m[1]) || 1);
   }
   // without log(1)'s {"count":N,"finished":1} trailer the scan did not complete: cannot say "no attempts"
   return finished ? { ok: true, count } : { ...NET_UNAVAILABLE };
@@ -293,8 +292,7 @@ export function createLlamaServerManager({
   let generation = 0;
 
   const windowPids = new Set(); // llama-server pids of the current window: the scope of checkNetAttempts
-  let procName = path.basename(String(binary));
-  try { procName = path.basename(fs.realpathSync(String(binary))); } catch { /* not on disk yet: the given name */ }
+  const exitedPids = new Set(); // pids whose child confirmed its exit: only these may leave the scope
   let netAttempts = null; // null until a scan ran; never decreases (an attempt is never erased by a later clean scan)
   let netUnavailable = false; // sticky: a window that could not be checked stays unproven
 
@@ -310,7 +308,8 @@ export function createLlamaServerManager({
     const p = new Promise((resolve) => {
       const g = setTimeout(resolve, killGraceMs + 50);
       g.unref?.();
-      c.on?.('exit', () => { clearTimeout(g); resolve(); });
+      c.on?.('exit', () => {
+      if (Number.isInteger(c.pid) && c.pid > 0) exitedPids.add(c.pid); clearTimeout(g); resolve(); });
     }).then(() => { if (exiting === p) exiting = null; });
     exiting = p;
   };
@@ -398,15 +397,22 @@ export function createLlamaServerManager({
       killChild();
       if (state === 'ok') state = 'stopped';
     },
-    /** Post-window scan (#2945 L4b.4): Sandbox network denials of every pid this manager spawned. Count only. */
+    /**
+     * Post-window scan (#2945 L4b.4): Sandbox network denials of the window's pids. Count only. Waits (bounded) for a
+     * killed child to exit, then settleMs (default NET_CHECK_SETTLE_MS) for deferred reporting. After an ok scan only
+     * pids that were IN this scan and whose child confirmed its exit leave the scope; anything else stays for the next.
+     */
     async checkNetAttempts({ since, logShow, settleMs } = {}) {
+      if (exiting) await Promise.race([exiting, sleep(killGraceMs + 1000)]);
+      const scanned = [...windowPids];
       const r = await checkSandboxViolations({
-        since, pids: [...windowPids], processName: procName, ...(settleMs !== undefined ? { settleMs } : {}), ...(logShow ? { logShow } : {}),
+        since, pids: scanned, ...(settleMs !== undefined ? { settleMs } : {}), ...(logShow ? { logShow } : {}),
       });
       if (r.ok) {
         netAttempts = (netAttempts ?? 0) + r.count;
-        // window done: only a server still running stays in scope (a stopped one's pid may be reused by anyone)
-        for (const p of windowPids) if (!child || child.pid !== p) windowPids.delete(p);
+        for (const p of scanned) {
+          if (exitedPids.has(p) && child?.pid !== p) { windowPids.delete(p); exitedPids.delete(p); }
+        }
       } else {
         netUnavailable = true; // and the pids stay: that window is still unchecked
       }
