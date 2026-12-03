@@ -54,7 +54,8 @@ describe('#3552: an empty page is skipped and reported, never held', () => {
   it('every page empty -> held blank_document', async () => {
     resetLocalOcrStats();
     const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, lines: [] }, { page: 2, lines: [{ text: ' ' }] }] });
-    expect(await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) })).toEqual(HELD);
+    // #2945 L4b.3 (Paul Q6): the all-empty document is held with its own reason, blank_document
+    expect(await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) })).toEqual({ ok: false, held: true, reason: 'blank_document' });
     expect(localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe }).last_failure).toBe('blank_document');
   });
   it('the CLI no longer measures page images (Paul: blank-page checks removed)', () => {
