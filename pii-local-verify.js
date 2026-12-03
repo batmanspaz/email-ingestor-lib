@@ -32,6 +32,7 @@ const XSCRIPT = {
   'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P', 'Օ': 'O', 'օ': 'o',
 };
 const FILLERS = /[\u2800\u3164\u115F\u1160\uFFA0]/g;
+const HAS_FILLER = new RegExp(FILLERS.source); // for .test: a /g regex keeps state between calls
 const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
 /**
  * NFKC, ASCII digits, cross-script lookalikes -> Latin, dash-likes -> '-', odd spaces -> ' '. Every invisible
@@ -131,21 +132,23 @@ function aba(d) {
 
 // Label sets (verifier's own wording; broader than the detector's). Bare everyday words ('group', 'policy', 'dan')
 // are not labels: 'Group No.' and 'Policy #' are.
-// 'Member' is a label in every layout ('MEMBER' over its value, 'Member - W123', 'Member XYZ123'), except the two
-// benign phrases 'Member Since 2019' and 'being a member' (after 'a'/'an' only before ':', '#', id/no/number or a digit).
+// 'Member' is a label in every layout ('MEMBER' over its value, 'Member - W123', 'Plan A Member W123'), except
+// 'Member Since <year or date>' alone on its line, when the next line does not start with an ID-shaped token.
 const L = {
   ssn: /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss\s*#|soc\.?\s*sec|itin|tin|social\s+security(?:\s+(?:number|no\.?|#))?|social(?=[ \t]*[:#])|taxpayer\s+id\w*|tax[ \t]*id(?:entification)?(?:[ \t]*(?:number|no\.?|#))?)(?![a-z])/gi,
   routing: /(?<![A-Za-z])(?:r[o0]uting|rtn|aba|transit)(?![a-z])/gi,
   bank_account: /(?<![A-Za-z])(?:acc[o0]unt|acct|a\/c)(?![a-z])/gi,
   dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day|dt)|b[ -]?day|born)(?![a-z])/gi,
-  medical_id: /(?<![A-Za-z])(?:(?<!(?<![A-Za-z])an?[ \t]+)member(?![ \t]+since(?![a-z])(?![ \t]*[:#]))|(?<=(?<![A-Za-z])an?[ \t]+)member(?=[ \t]*(?:[:#]|(?:id|no|number)(?![a-z])|\d))|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
+  medical_id: /(?<![A-Za-z])(?:member(?![ \t]+since[ \t]+(?:(?:19|20)\d\d|[A-Za-z]{3,9}\.?[ \t]+(?:19|20)\d\d|\d{1,2}[/-](?:\d{1,2}[/-])?(?:19|20)?\d\d)[ \t]*(?:$|\n(?![ \t\n]*[A-Za-z-]*\d)))|patient[ \t]*(?:id|#|no\.?|number)|chart[ \t]*(?:#|no\.?|number|id)|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
   passport: /(?<![A-Za-z])pass?p?ort(?![a-z])/gi,
   dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dln|dl|cdl(?=\s*(?:#|:|no\b|number|(?:licen[cs]e\s+)?[A-Za-z]{0,2}\d))|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
   agi: /(?<![A-Za-z])(?:prior[\s-]*year|py|last[\s-]*year'?s?)\s+(?:agi|adjusted\s+gross)/gi, // contract: prior-year AGI only
   diagnosis: /(?<![A-Za-z])(?:dx|icd(?:[\s-]*10(?:[\s-]*cm)?)?|diagnos[ie]s|cpt|procedure(?:\s+code)?)(?![a-z])/gi,
 };
-const ALL_LABELS = Object.values(L);
+// labelWindow's own NON-global copies: exec on a shared /g regex leaves lastIndex set, and the next matchAll copies it
+// (labels before it were skipped on the next call).
+const ALL_LABELS = Object.values(L).map((re) => new RegExp(re.source, re.flags.replace('g', '')));
 const SSN_WORD = /ssn|s\.s\.n|ss\s*#|soc|social/i;
 const MAX_WINDOW = 120;
 const ALNUM_KINDS = new Set(['medical_id', 'passport', 'dl_id', 'diagnosis']);
@@ -194,7 +197,7 @@ function labelWindow(t, from, kind, labelStart = from) {
   const atLineEnd = eol < t.length && t[eol] === '\n';
   const full = t.slice(from, Math.min(eol, from + MAX_WINDOW));
   let nl = full.length;
-  for (const re of ALL_LABELS) { re.lastIndex = 0; const m = re.exec(full); if (m && m.index > 0 && m.index < nl) nl = m.index; }
+  for (const re of ALL_LABELS) { const m = re.exec(full); if (m && m.index > 0 && m.index < nl) nl = m.index; }
   const head = full.slice(0, nl);
   let win = /\d/.test(head) ? head : full;
   const rest = head.replace(/(?<![A-Za-z])(?:number|no\.?|num|#|id)(?![a-z])/gi, '');
@@ -224,8 +227,7 @@ function labelWindow(t, from, kind, labelStart = from) {
  */
 export function findPrivateValues(text, again = true) {
   // A blank filler may stand for a space ('987\u280065\u28004321') or for nothing ('98\u31647-65-4321'): scan both.
-  const extra = again && FILLERS.test(String(text ?? '')) ? findPrivateValues(String(text).replace(FILLERS, ''), false) : [];
-  FILLERS.lastIndex = 0;
+  const extra = again && HAS_FILLER.test(String(text ?? '')) ? findPrivateValues(String(text).replace(FILLERS, ''), false) : [];
   const folded = foldConfusions(text);
   const raw = normalise(text);
   const found = [];

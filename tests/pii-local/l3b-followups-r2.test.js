@@ -31,8 +31,8 @@ describe('r2 #1: no state carries between calls (fresh process, 3 calls)', () =>
       .filter((m) => (m[2] ?? m[3] ?? '').includes('g')).map((m) => m[1]);
     expect(globals).toContain('FILLERS');
     for (const g of globals) expect(src, g).not.toMatch(new RegExp(`\\b${g}\\.(?:test|exec)\\(`));
-    // the label table is all /g: it is only ever read through matchAll (which copies), never test/exec'd directly
-    expect(src).not.toMatch(/ALL_LABELS\b[\s\S]{0,200}?\bre\.exec\(/);
+    // the label table is all /g: matchAll copies it; labelWindow's exec runs on non-global clones only
+    expect(src).toMatch(/const ALL_LABELS = Object\.values\(L\)\.map\(\(re\) => new RegExp\(re\.source, re\.flags\.replace\('g', ''\)\)\);/);
   });
 });
 
