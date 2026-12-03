@@ -123,3 +123,59 @@ describe('address retry after an overlapping claim', () => {
     expect(maskText('Ship to: VISA 4111 1111 1111 1111 Main St\n77 Sample Ave').text).not.toContain('77 Sample Ave');
   });
 });
+
+// ── Final re-check (lib#111 @dcc1ade, Opus): regressions from the round-3 fixes ──────────────────
+describe('r3 regressions: cards', () => {
+  it.each([
+    ['**Card:** 4111 1111 1111 1111', '**Card:** XXXX-XXXX-XXXX-1111'],
+    ['Card XX 4111111111111111', 'Card XX XXXX-XXXX-XXXX-1111'],
+    ['4111111111111111 2 2026-11-02', 'XXXX-XXXX-XXXX-1111 2 2026-11-02'],
+    ['4111 1111 1111 1111 123 0526', 'XXXX-XXXX-XXXX-1111 123 0526'],
+    ['Card 4111111111111111 1 12 2026', 'Card XXXX-XXXX-XXXX-1111 1 12 2026'],
+  ])('%j', (s, want) => { expect(maskText(s).text).toBe(want); });
+  it('USPS tracking still left whole', () => {
+    const s = 'Tracking 9400 1000 0000 0005 1234 56';
+    expect(maskText(s).text).toBe(s);
+  });
+});
+
+describe('r3 regressions: lowercase street lines after a label', () => {
+  it.each([
+    ['Ship to: Jane Roe\n123 main street', 'Ship to: Jane Roe\n[REDACTED-ADDRESS]'],
+    ['Ship to: Jane Roe\n123 Main street', 'Ship to: Jane Roe\n[REDACTED-ADDRESS]'],
+    ['Ship to: Jane Roe\n123 elm ave apt 4', 'Ship to: Jane Roe\n[REDACTED-ADDRESS]'],
+  ])('%j', (s, want) => { expect(maskText(s).text).toBe(want); });
+  it('everyday-word suffixes stay case-sensitive (prose is not an address)', () => {
+    const s = 'Ship to: Jane Roe\nYour 2 items are on the way';
+    expect(maskText(s).text).toBe(s);
+  });
+});
+
+describe('r3 regressions: table rows stop at a non-table line', () => {
+  it('an order/phone line under the table stays', () => {
+    expect(maskText('Routing Number   Account Number\n021000021        000123456789\nOrder #  2468135790   Phone 4155550134').text)
+      .toBe('Routing Number   Account Number\n[REDACTED-ROUTING]        [REDACTED-BANK]\nOrder #  2468135790   Phone 4155550134');
+  });
+});
+
+describe('r3 final (Fable): spaced cards followed by more 4-digit groups', () => {
+  it.each([
+    ['4111 1111 1111 1111 1228 123', 'XXXX-XXXX-XXXX-1111 1228 123'],
+    ['4111 1111 1111 1111 5555 5555 5555 4444', 'XXXX-XXXX-XXXX-1111 XXXX-XXXX-XXXX-4444'],
+  ])('%j', (s, want) => { expect(maskText(s).text).toBe(want); });
+  it('USPS/FedEx 4-digit-group tracking (starts 9 or 1) still left whole', () => {
+    for (const s of ['Tracking 9400 1000 0000 0005 1234 56', 'Tracking 1234 5678 9012 3456 7890 12']) {
+      expect(maskText(s).text).toBe(s);
+    }
+  });
+});
+
+describe('r3 final (Fable): stacked header lines stay linear', () => {
+  it('100 header lines over 100 rows, repeated to ~290KB, under 2s', () => {
+    const block = 'SSN   DOB\n'.repeat(100) + '987-65-4321   01/02/1980\n'.repeat(100) + '\n';
+    const s = block.repeat(Math.ceil(290000 / block.length));
+    const t = Date.now();
+    maskText(s);
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+});

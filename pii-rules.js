@@ -122,10 +122,13 @@ const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
   `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'gi', // any case, dash or space
 );
-const SUFFIX_WORDS = 'St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Ln|Lane|Way|Dr|Drive|Ct|Court|Pl|Place|Pkwy|Parkway|Hwy|Highway|Ter|Terrace|Cir|Circle|Sq|Square|Trl|Trail|Loop|Row|Run|Pike';
-// Title Case or UPPER CASE only (no 'i' flag): lowercase prose ('2 items are on the way') is not a street line.
-const STREET_SUFFIX = [...SUFFIX_WORDS.split('|'), ...SUFFIX_WORDS.toUpperCase().split('|')].join('|');
-const UNIT = String.raw`(?:,?[ \t]+(?:Apt|Apartment|Unit|Suite|Ste|Fl|Floor|Rm|Room|Bldg|APT|UNIT|SUITE|STE|FL|RM|BLDG)\.?[ \t]*#?[ \t]*[A-Za-z0-9-]+|[ \t]*#[ \t]*[A-Za-z0-9-]+)?`;
+// Suffixes that are clearly street words match in any case ('123 main street', '123 elm ave'); suffixes that are also
+// everyday words ('2 items are on the way', 'a 5 mile run') match only in Title or UPPER case.
+const ci = (w) => w.split('').map((c) => (/[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join('');
+const CLEAR_SUFFIX = 'St|Street|Ave|Avenue|Av|Rd|Road|Blvd|Boulevard|Ln|Lane|Dr|Drive|Ct|Pkwy|Parkway|Hwy|Highway|Ter|Cir|Sq|Trl|Pl'.split('|');
+const WORD_SUFFIX = 'Way|Court|Place|Terrace|Circle|Square|Trail|Loop|Row|Run|Pike'.split('|');
+const STREET_SUFFIX = [...CLEAR_SUFFIX.map(ci), ...WORD_SUFFIX, ...WORD_SUFFIX.map((w) => w.toUpperCase())].join('|');
+const UNIT = String.raw`(?:,?[ \t]+(?:${['Apt', 'Apartment', 'Unit', 'Suite', 'Ste', 'Fl', 'Floor', 'Rm', 'Room', 'Bldg'].map(ci).join('|')})\.?[ \t]*#?[ \t]*[A-Za-z0-9-]+|[ \t]*#[ \t]*[A-Za-z0-9-]+)?`;
 const DIRECTIONAL = String.raw`(?:[ \t]+(?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\b\.?)?`;
 // Greedy word chain (up to 6 words) so '1600 St Charles Ave' takes the LAST suffix; house numbers may be '45-12'.
 export const STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'-]+[ \t]+){0,6}(?:${STREET_SUFFIX})\b\.?${DIRECTIONAL}${UNIT}`;
@@ -334,12 +337,21 @@ export function detectPii(text, opts = {}) {
         // Every data row below, until a blank line; digit-free rows (a second header like '(ABA)  (checking)') are
         // skipped. Cells split on 2+ spaces pair by ORDER when their count matches the labels; otherwise by column.
         let rs = nl + 1;
+        let dataRows = 0;
+        let headerRows = 0;
         for (let row = 0; row < 200 && rs < s.length; row++) {
           const re = s.indexOf('\n', rs) < 0 ? s.length : s.indexOf('\n', rs);
           const rowText = s.slice(rs, re);
           if (!rowText.trim()) break;
+          if (!/\d/.test(rowText) && dataRows > 0) break; // a digit-free row is a second header only BEFORE the data
+          // At most 2 digit-free sub-header rows: a stack of header lines would otherwise rescan the same rows each time.
+          if (!/\d/.test(rowText) && ++headerRows > 2) break;
           if (/\d/.test(rowText)) {
             const cells = [...rowText.matchAll(/\S+(?: \S+)*/g)].map((m) => ({ a: rs + m.index, col: m.index, len: m[0].length }));
+            // Only the first data row may pair by column; later rows must have exactly one cell per label, or the
+            // table has ended ('Order #  2468135790   Phone ...' under it is not a table row).
+            if (dataRows > 0 && cells.length !== labels.length) break;
+            dataRows += 1;
             const toks = [...rowText.matchAll(/\S+/g)].map((m) => ({ a: rs + m.index, col: m.index, len: m[0].length }));
             labels.forEach((l, k) => {
               const tok = cells.length === labels.length ? cells[k]
@@ -376,16 +388,20 @@ export function detectPii(text, opts = {}) {
   // groups with 13-19 digits that passes Luhn is the card. Trailing groups (expiry, CVV, quantity) stay visible.
   for (const m of s.matchAll(/(?<!\d)\d+(?:[ \t-]{1,3}\d+)*(?!\d)/g)) {
     const groups = [...m[0].matchAll(/\d+/g)];
-    const total = m[0].replace(/\D/g, '').length;
-    if (/(?:X{2,}|\*{2,})[ -]?$/.test(s.slice(Math.max(0, m.index - 4), m.index))) continue; // the last 4 of a mask
+    // A first group ATTACHED to a mask ('XXX-XX-4320', '****1111') is that mask's last 4: never a card start.
+    const maskTail = groups[0][0].length <= 4 && /[X*]-?$/.test(s.slice(Math.max(0, m.index - 2), m.index));
+    // Tracking numbers: the LEADING run of 4-digit groups (or the single first group) is longer than 19 digits.
+    let lead = groups[0][0].length;
+    if (lead === 4) for (let q = 1; q < groups.length && groups[q][0].length === 4; q++) lead += 4;
     // Any group can start a card ('Qty 2 4111...', '2026-11-02 4111 ...'), but only after whitespace (a group after a
     // dash belongs to the number before it) and only card-shaped: a 4-digit group, or one unbroken 13-19 digit group.
-    // A run of more than 20 digits starting at its first group is a tracking/reference number: left whole.
+    // A run that starts with more than 19 digits of 4-digit groups is a tracking/reference number: left whole.
     for (let g = 0; g < groups.length; g++) {
       const gl = groups[g][0].length;
       if (gl !== 4 && (gl < 13 || gl > 19)) continue;
       if (g > 0 && !/\s/.test(m[0][groups[g].index - 1])) continue;
-      if (g === 0 && total > 20) continue;
+      // ...unless it starts with a card IIN (2-6): tracking numbers start 9 or 1, so '4111 1111 1111 1111 1228' is a card.
+      if (g === 0 && (maskTail || (lead > 19 && !/^[2-6]/.test(groups[0][0])))) continue;
       let d = '';
       let best = null;
       let best1516 = null;
