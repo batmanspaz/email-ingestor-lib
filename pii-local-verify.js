@@ -165,6 +165,18 @@ const SSN_SHAPE = new RegExp(`(?<!\\d)\\d{3}(${SEP})\\d{2}(${SEP})\\d{4}(?!\\d)`
 const CARD_RUN = /(?<!\d)\d+(?:(?:[ ._/~-]{1,8}|[ ]*\n[ ]*(?:\n[ ]*)?)\d+)*(?!\d)/g;
 const LABEL_ONLY_REST = /^[\s:#.()/-]*$/;
 
+/** 'Lic #' on a business line (or under one), with no driver wording before it: a contractor licence. */
+function contractorLicence(t, at) {
+  const ls = t.lastIndexOf('\n', at - 1) + 1;
+  const before = t.slice(ls, at);
+  if (/driver|(?<![A-Za-z])c?dl(?![a-z])/i.test(before)) return false;
+  let le = t.indexOf('\n', at);
+  if (le < 0) le = t.length;
+  const prevStart = ls > 0 ? t.lastIndexOf('\n', ls - 2) + 1 : 0;
+  const prev = ls > 0 ? t.slice(prevStart, ls - 1) : '';
+  return BUSINESS.test(t.slice(ls, le)) || BUSINESS.test(prev);
+}
+
 /**
  * Window after a label: the rest of its line, stopping at the next label only when a value comes first
  * ('Account number 0001…    Routing number 1238…' are two values; 'Account (ABA …) 0001…' is one). A label with no
@@ -190,8 +202,12 @@ function labelWindow(t, from, kind, labelStart = from) {
     const colEnd = nl < full.length ? from + nl - lineStart - 1 : undefined;
     // the cells (runs split on 2+ spaces) that START inside this label's column
     const next = t.slice(ns, ne);
-    const cells = [...next.matchAll(/\S+(?: \S+)*/g)].filter((c) => c.index >= colStart && (colEnd === undefined || c.index < colEnd));
-    win = `${head}\n${cells.map((c) => c[0]).join('  ')}`;
+    if (colEnd === undefined) {
+      win = `${head}\n${next}`; // one label on the row: its value may sit anywhere on the next line
+    } else {
+      const cells = [...next.matchAll(/\S+(?: \S+)*/g)].filter((c) => c.index >= colStart && c.index < colEnd);
+      win = `${head}\n${cells.map((c) => c[0]).join('  ')}`;
+    }
   }
   return win;
 }
@@ -276,7 +292,7 @@ export function findPrivateValues(text) {
         const key = ALNUM_KINDS.has(kind) ? vm[0].toUpperCase().replace(/[- ]/g, '') : onlyDigits(vm[0]);
         if (kind === 'routing' && key.length !== 9) continue;
         if (kind === 'dl_id' && /^\d{1,2}\/\d/.test(vm[0])) continue; // a date after "DL ... DOB"
-        if (kind === 'dl_id' && /^lic/i.test(lm[0]) && !/[A-Za-z]/.test(vm[0])) continue; // 'CA Lic # 1045678': a contractor licence
+        if (kind === 'dl_id' && /^lic(?!en)/i.test(lm[0]) && !/[A-Za-z]/.test(vm[0]) && contractorLicence(raw, lm.index)) continue; // 'CA Lic # 1045678'
         if (kind === 'diagnosis' && !/\d/.test(key)) continue;
         add(kind, key || vm[0]);
       }
@@ -292,7 +308,7 @@ const SUFFIXES = ['st', 'street', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulev
 // house number (optionally '-12' or '-B'), 1-6 name words, a suffix — not followed by a price ('EGGS 12 CT  4.99').
 const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b`, 'i');
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
-const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
+const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
 const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
 const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
@@ -315,9 +331,22 @@ export function hasPersonStreetLine(text) {
       if (near.some((l) => PERSON.test(l)) || PERSON.test(segs[si])) return true;
       const prev = si > 0 ? segs[si - 1] : li > 0 ? lines[li - 1] : '';
       if (BUSINESS.test(prev)) continue;
-      if (si === 0 && li === 1 && !PERSON_NAME.test(prev)) continue; // under the top line, which is not a name
+      // Header zone (the first three lines): business evidence anywhere above — store numbers, phones and URLs count
+      // here — as long as no name-like line sits between it and the street. A top line with no evidence is a name.
+      if (li <= 2 && headerEvidence([...lines.slice(0, li), ...segs.slice(0, si)])) continue;
       return true;
     }
+  }
+  return false;
+}
+const WEAK_BUSINESS = /#\s?\d+|www\.|\.com\b|(?<![a-z])(?:tel|phone|fax)(?![a-z])/i;
+const NAME_LIKE = /^(?:(?:mr|mrs|ms|dr)\.?\s+)?[A-Za-z][A-Za-z.'-]*(?:\s+(?:&\s+)?[A-Za-z][A-Za-z.'-]*){1,3}$/i;
+/** Lines above a header-zone street: walking up, a business line comes before any name-like line. */
+function headerEvidence(above) {
+  for (let k = above.length - 1; k >= 0; k--) {
+    const l = above[k];
+    if (BUSINESS.test(l) || WEAK_BUSINESS.test(l)) return true;
+    if (NAME_LIKE.test(l) || PERSON_NAME.test(l)) return false;
   }
   return false;
 }
@@ -376,7 +405,9 @@ async function verifyInner({ buffer, redactedText, kind = 'pdf', streetLineCheck
   // 1. anything private left in the redacted text itself
   for (const v of findPrivateValues(unmasked)) push(v.kind, 'redacted_text');
   // the first five SSN digits left visible beside an SSN mask make the whole number
-  if (/(?<!\d)\d{3}[ ._-]?\d{2}[ ._-]{0,3}X{3}-X{2}-\d{4}/.test(normalise(text))) push('ssn', 'redacted_text');
+  const nt = normalise(text);
+  if (/(?<!\d)\d{3}[ ._-]\d{2}[ ._-]{0,3}X{3}-X{2}-\d{4}/.test(nt)
+      || /(?:ssn|social\s+security|ss\s*#)[^\n]{0,12}(?<!\d)\d{5}[ ._-]{0,3}X{3}-X{2}-\d{4}/i.test(nt)) push('ssn', 'redacted_text');
 
   // 2. D10: a person's street line in cloud-bound text
   if (streetLineCheck && hasPersonStreetLine(text)) push('address', 'street_line');
