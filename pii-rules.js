@@ -303,26 +303,6 @@ export function detectPii(text, opts = {}) {
   // A value found after a label, cut back to the right length: a trailing group that starts a date ('12345678 01/02')
   // is dropped; for SSNs a 9-digit prefix wins over a longer join ('123-45-6789 2024'); otherwise the longest
   // whitespace-bounded prefix the spec accepts.
-  // A value glued by a dash to a whole 3-2-4 SSN that ENDS the value ('Routing 021000021-987-65-4321'): on base the
-  // join is too long for the label and the routing number stays visible while 3e masks the SSN. Conservative (#3544
-  // r2): only for non-SSN labels, only when the untruncated value ends exactly with that SSN and nothing digit-, dash-,
-  // slash- or dot-like follows; the prefix (with the dash) and the SSN are then claimed TOGETHER, and if either range is
-  // already claimed the dash split is not used at all (base behaviour), so a card or other claim is never cut short.
-  const SSN_TAIL = /[ \t]*-[ \t]*(\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4})$/;
-  const dashSsnSplit = (spec, v) => {
-    if (spec.prefer9 || v.text.length > 48) return null;
-    // nothing a card or another number could continue with, on either side (cards join groups over up to 3 spaces/dashes)
-    if (/^[ \t-]{0,3}[0-9\/.]/.test(s.slice(v.end, v.end + 4)) || /^-/.test(s.slice(v.end, v.end + 1))) return null;
-    if (/[0-9][ \t-]{0,3}$/.test(s.slice(Math.max(0, v.start - 4), v.start))) return null;
-    const m = SSN_TAIL.exec(v.text);
-    if (!m || m.index === 0) return null;
-    const kind = spec.accept(v.text.slice(0, m.index));
-    if (!kind) return null;
-    const tailA = v.start + m.index + m[0].length - m[1].length;
-    if (claimed.overlaps(v.start, v.end)) return null;
-    const d = m[1].replace(/\D/g, '');
-    return { kind, a: v.start, b: tailA, tailKind: isItin(d) ? 'itin' : 'ssn', tailB: v.end };
-  };
   const acceptValue = (spec, v) => {
     // Cap the value at 48 chars (cut at a space): a label followed by a huge digit run must stay linear.
     let text = v.text.length > 48 ? v.text.slice(0, 48).replace(/[ \t-]+\d*$/, '') : v.text;
@@ -342,12 +322,7 @@ export function detectPii(text, opts = {}) {
     const v = valueAfter(s, start, win, spec.value);
     if (!v) return false;
     const r = acceptValue(spec, v);
-    if (r) return claim(r.kind, v.start, r.end);
-    const split = dashSsnSplit(spec, v);
-    if (!split) return false;
-    claim(split.kind, split.a, split.b); // prefix + the joining dash
-    claim(split.tailKind, split.b, split.tailB);
-    return true;
+    return r ? claim(r.kind, v.start, r.end) : false;
   };
   const runLabelled = (spec) => {
     for (const lm of s.matchAll(spec.label)) tryValue(spec, lm.index + lm[0].length, window);
