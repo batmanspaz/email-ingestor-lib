@@ -67,9 +67,11 @@ describe('lib#129 Tier 2 round 2', () => {
   it.each(L129R2_F2_DATE_THEN_PUNCT)('F2 date (+ hour) then , : ; or a short word: %j', (t) => expect(countLabelledSsn(t)).toBeGreaterThan(0));
   it.each(L129R2_F3_TAXPAYER_ID_EIN_CLEAN)('F3 EIN after a taxpayer-id label stays 0: %j', (t) => expect(countLabelledSsn(t)).toBe(0));
   it.each(L129R2_F4_MASK_AND_BOLD_DATE_CLEAN)('F4 mask run / bold date stays 0: %j', (t) => expect(countLabelledSsn(t)).toBe(0));
-  it('pii-rules (detectPii) catches the F1 line-break labels too', async () => {
+  it('pii-rules (detectPii) catches the F1 line-break labels too (its scope: all 9 digits visible; a partial mask is the canonicaliser\'s)', async () => {
     const { detectPii } = await import('../../pii-rules.js');
-    const missed = L129R2_F1_LABEL_LINE_BREAK.filter((t) => !detectPii(t).some((f) => f.kind === 'ssn' || f.kind === 'itin'));
+    const full = L129R2_F1_LABEL_LINE_BREAK.filter((t) => (t.match(/\d/g) || []).length >= 9);
+    expect(full.length).toBe(2);
+    const missed = full.filter((t) => !detectPii(t).some((f) => f.kind === 'ssn' || f.kind === 'itin'));
     expect(missed).toEqual([]);
   });
   it('every round-2 leak combination counts (failures listed)', () => {
@@ -82,6 +84,20 @@ describe('lib#129 Tier 2 round 2', () => {
     const all = comboCleanR2();
     const flagged = all.filter((t) => countLabelledSsn(t) !== 0);
     expect(flagged.slice(0, 25), `${flagged.length} of ${all.length} flagged`).toEqual([]);
+  });
+});
+
+describe('intake#419 r2: the compound slash labels come from the lib', () => {
+  it('SLASH_LABEL_SOURCES holds SSN/ITIN and a/c, and no other label in pii-rules.js holds a /', async () => {
+    const { SLASH_LABEL_SOURCES } = await import('../../pii-rules.js');
+    const whole = (src, t) => new RegExp(`^(?:${src})$`, 'i').test(t);
+    expect(SLASH_LABEL_SOURCES.some((x) => whole(x, 'SSN/ITIN'))).toBe(true);
+    expect(SLASH_LABEL_SOURCES.some((x) => whole(x, 'ssn / itin'))).toBe(true);
+    expect(SLASH_LABEL_SOURCES.some((x) => whole(x, 'A/C'))).toBe(true);
+    const fs = await import('node:fs');
+    const src = fs.readFileSync(new URL('../../pii-rules.js', import.meta.url), 'utf8');
+    const labelLines = src.split('\n').filter((l) => /^\s*label:/.test(l));
+    expect(labelLines.filter((l) => /\\\//.test(l))).toEqual([]); // a '/' in a label is declared in SLASH_LABEL_SOURCES
   });
 });
 
