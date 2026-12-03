@@ -1,0 +1,59 @@
+// #2945 L3a follow-ups (tasks.db follow-up, due 2026-12-09). Pinned from the lib#111 round-3 re-check, which hit the
+// dev-rules §10.1 review cap: these stay RED until the follow-up PR fixes them. Synthetic values only.
+import { describe, it, expect } from 'vitest';
+import { maskText } from '../../pii-rules.js';
+
+describe('L3a follow-up 1: perf budget on a 292KB single line', () => {
+  it('one 292KB line of spaced cards masks in under 500ms', () => {
+    const s = '4111 1111 1111 1111 '.repeat(Math.ceil(292000 / 20));
+    maskText(s.slice(0, 2000)); // warm
+    const t = Date.now();
+    maskText(s);
+    expect(Date.now() - t).toBeLessThan(500);
+  });
+  it('292KB of SSN lines masks in under 500ms', () => {
+    const s = 'SSN 987-65-4321\n'.repeat(Math.ceil(292000 / 16));
+    maskText(s.slice(0, 2000));
+    const t = Date.now();
+    maskText(s);
+    expect(Date.now() - t).toBeLessThan(500);
+  });
+});
+
+describe('L3a follow-up 2: table pairing over-redacts a non-table row', () => {
+  it('a phone + date row under an SSN/DOB header (same cell count, not SSN/DOB shaped) stays', () => {
+    const s = 'SSN   DOB\n987-65-4321   01/02/1980\n4155550100   2026-11-02\n';
+    expect(maskText(s).text).toBe('SSN   DOB\nXXX-XX-4321   [REDACTED-DOB]\n4155550100   2026-11-02\n');
+  });
+});
+
+describe('L3a follow-up 3: masking is idempotent', () => {
+  it.each([
+    '5555-5555-5555-4444 4111 1111 1111 1111\t',
+    '94105\rXXX-XX-4321\t987-65-4321-987-65-4321  2026-11-02\r',
+    'x - 5555-5555-5555-4444 021000021-987-65-4321-987-65-4321  378282246310005 - ',
+    'Card  Account\nShip to:\n5555-5555-5555-4444\t5555-5555-5555-4444 01/02/1980\tQty 2\t',
+    'XXXX-XXXX-XXXX-1111 - Routing Number - 021000021-987-65-4321\nRouting Number\nAccount - ',
+  ])('%j', (s) => {
+    const once = maskText(s).text;
+    expect(maskText(once).findings).toEqual([]);
+  });
+  it('seeded fuzz: 60,000 mixes of PII atoms, 0 second-pass findings', () => {
+    let seed = 12345;
+    const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const pick = (a) => a[Math.floor(r() * a.length)];
+    const atoms = ['4111111111111111', '4111 1111 1111 1111', '5555-5555-5555-4444', '378282246310005', '987-65-4321',
+      '987 65 4320', 'SSN', 'Account', 'Routing Number', 'DOB', 'PIN', '01/02/1980', '12345', '123', '1228', '2026-11-02',
+      '021000021', '000123456789', 'Card', 'Qty 2', 'Ship to:', '12 Main St', 'XXXX-XXXX-XXXX-1111', 'XXX-XX-4321',
+      '94105', '415-555-0100', 'x'];
+    const seps = [' ', '  ', '\n', '\t', '-', ' - ', ': ', '\r', '\n\n'];
+    let fails = 0;
+    for (let i = 0; i < 60000; i++) {
+      let t = '';
+      const k = 2 + Math.floor(r() * 6);
+      for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      if (maskText(maskText(t).text).findings.length) fails += 1;
+    }
+    expect(fails).toBe(0);
+  }, 120000);
+});
