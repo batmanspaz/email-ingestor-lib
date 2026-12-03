@@ -45,10 +45,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run tests
-        # The full suite runs in CI. producer-health.test.js used to be excluded
-        # because @perfectcity/telemetry was an optionalDependency on
-        # file:../telemetry — a private sibling checkout CI could not obtain. It
-        # is now a regular `github:batmanspaz/telemetry` dependency on a public
-        # repo, so npm ci installs it and the test's real schema-validation and
-        # PII-scanning coverage runs here too, rather than only pre-push.
-        run: npx vitest run
+        # #2945 L4a (plan Q3, Paul 2026-12-02): the GREEN suite. `test:green` excludes only the seven 10-15
+        # PDF-engine contract REDs (*.red.test.js), and tests/red-inventory.test.js pins that exact list, so no new
+        # RED can hide behind the exclude. The macOS-only suites (Vision CLI, sandbox-exec, macOS paths, the local
+        # redaction engine harness) skip here with the reason in their names; they run on pc-server via
+        # `npm run test:darwin` (tests/platform-guard.test.js makes that fail off macOS or without its tools).
+        # Before L4a this ran `npx vitest run`, which also ran the REDs, so CI on the #2945 branch was always red.
+        run: npm run test:green

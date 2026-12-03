@@ -8,16 +8,17 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runLocalOcr, localOcrHealth, resetLocalOcrStats, CLI_VERSION } from '../../local-ocr.js';
 import { assertLocalOnlyDir } from '../../local-paths.js';
+import { DARWIN, MACOS_ONLY } from '../support/platform.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FX = (f) => fs.readFileSync(path.join(ROOT, 'tests/pii-local/fixtures/ocr', f));
 const CLI = path.join(ROOT, 'local-ocr/bin/intake-vision-ocr');
-const canBuild = process.platform === 'darwin' && (() => { try { execFileSync('/usr/bin/xcrun', ['--find', 'swiftc'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+// macOS-only (Vision CLI): runs on every Mac (a missing swiftc fails tests/platform-guard.test.js), skips on Linux CI.
 const ADDRESS = ['Pat Example', '12 Synthetic Lane', 'Springfield ZZ 00000'];
 const lines = (r) => r.pages.flatMap((p) => p.lines.map((l) => l.text));
 const ocr = (buf, kind) => runLocalOcr(buf, { kind, deps: { cliPath: CLI, osBuild: async () => 'test', timeoutMs: 120_000 } });
 
-describe.skipIf(!canBuild)('r1 integration: the real Vision CLI on synthetic documents', () => {
+describe.runIf(DARWIN)(`r1 integration: the real Vision CLI on synthetic documents ${MACOS_ONLY}`, () => {
   beforeAll(() => { execFileSync('/bin/bash', [path.join(ROOT, 'local-ocr/build.sh')], { stdio: 'ignore' }); }, 300_000);
 
   it('a tall heading beside the customer block never merges them into one line', async () => {
@@ -110,7 +111,7 @@ describe('r1: local-only folders refuse every synced or removable location', () 
     expect(err?.code).toBe('E_CLOUD_SYNCED_DIR');
     fs.rmSync(h.home, { recursive: true, force: true });
   });
-  it('refuses anything under /Volumes (network or removable mounts)', () => {
+  it.runIf(DARWIN)(`refuses anything under /Volumes (network or removable mounts) ${MACOS_ONLY}`, () => {
     let err; try { assertLocalOnlyDir('/Volumes', {}); } catch (e) { err = e; }
     expect(err?.code).toBe('E_CLOUD_SYNCED_DIR');
   });

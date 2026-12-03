@@ -1,4 +1,4 @@
-// #2945 L1 RED — R7 the L3 verifier is INDEPENDENT of the detector (plan §3 L3, §6, 10-15 rule "the verifier must
+// #2945 L1 (was RED; green since L3b, renamed out of *.red in L4a) — R7 the L3 verifier is INDEPENDENT of the detector (plan §3 L3, §6, 10-15 rule "the verifier must
 // never share the detector's logic").
 // Module: pii-local-verify.js (lib root). Export:
 //   verifyLocal({buffer, redactedText, kind, deps:{tesseract}}) -> Promise<{ok:boolean, residual:{kind,surface}[]}>
