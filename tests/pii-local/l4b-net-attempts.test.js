@@ -1,4 +1,4 @@
-// #2945 L4b item 4 RED (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b.4; Paul Q5 2026-12-02 22:22 PT).
+// #2945 L4b item 4 (RED first at 4e8a138, now GREEN) (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b.4; Paul Q5 2026-12-02 22:22 PT).
 //
 // checkSandboxViolations({since, pids, logShow}) in pii-local-model.js: a post-window scan of the macOS unified log for
 // Sandbox network denials by the llama-server pid(s) of the window. It returns a COUNT only; the message text is never
@@ -124,13 +124,13 @@ async function manager(pids = [4242]) {
   const { createLlamaServerManager } = await model();
   const m = tinyModel();
   const kids = pids.map((p) => fakeChild(p));
-  let spawned = false;
-  const spawn = vi.fn(() => { spawned = true; return kids.shift(); });
+  let live = null; // the fake server answers only while our current child is alive (a stopped one no longer answers)
+  const spawn = vi.fn(() => { live = kids.shift(); return live; });
   const fetch = vi.fn(async () => {
-    if (!spawned) { const e = new TypeError('fetch failed'); e.cause = { code: 'ECONNREFUSED' }; throw e; }
+    if (!live || live.killed) { const e = new TypeError('fetch failed'); e.cause = { code: 'ECONNREFUSED' }; throw e; }
     return { ok: true, status: 200 };
   });
-  const mgr = createLlamaServerManager({ binary: '/opt/homebrew/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn, fetch, startTimeoutMs: 300, pollMs: 10 });
+  const mgr = createLlamaServerManager({ binary: '/opt/homebrew/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn, fetch, startTimeoutMs: 300, pollMs: 10, killGraceMs: 20 });
   return { mgr, m, spawn };
 }
 
