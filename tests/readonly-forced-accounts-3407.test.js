@@ -31,13 +31,22 @@ vi.mock('fs', () => {
 });
 
 import { GmailClient } from '../gmail.js';
-import { FORCED_READ_ONLY_ACCOUNTS, isForcedReadOnlyAccount, ReadOnlyScopeError } from '../readonly-guard.js';
+import { FORCED_READ_ONLY_ACCOUNTS, isForcedReadOnlyAccount, ReadOnlyScopeError, InvalidAccountNameError } from '../readonly-guard.js';
 
 const EMILEE = 'emilee.stone@collagesoup.com';
 const CHARMING = 'charmingsamstudio@gmail.com';
 const SPELLINGS = [
   EMILEE, ' Emilee.Stone@CollageSoup.com ', 'Collage Soup <emilee.stone@collagesoup.com>', 'emilee.stone+x@collagesoup.com',
   CHARMING, 'CharmingSamStudio@Gmail.com', 'charming.sam.studio@gmail.com', 'charmingsamstudio+shop@googlemail.com',
+  // Tier 2 r1 (#110): path spellings that resolve to her token file under CRED_DIR are her account too (fail closed).
+  `./${EMILEE}`, `x/../${EMILEE}`, `dir\\${EMILEE}`, `./${CHARMING}`, `x/../${CHARMING}`, `dir\\${CHARMING}`,
+];
+// Tier 2 r1 (#110): non-string accounts whose string form is her address (String objects, one-element arrays).
+const NON_STRING = [new String(EMILEE), [EMILEE], new String(CHARMING), [CHARMING]];
+// Every account fromTokenFile must refuse before it opens any file: path-ish or non-string, hers or not.
+const BAD_NAMES = [
+  `./${EMILEE}`, `x/../${EMILEE}`, `dir\\${EMILEE}`, `./${CHARMING}`, `x/../${CHARMING}`, `dir\\${CHARMING}`,
+  '../paul@collagesoup.com', 'a/b@example.com', 'a\\b@example.com', '..', ...NON_STRING, 42, {},
 ];
 const OTHERS = ['paulallensteinberg@gmail.com', 'paul@collagesoup.com', 'collagesoup@gmail.com', 'pas@perfectcity.com', '', null, undefined];
 const READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -59,6 +68,7 @@ describe('the hard-coded list', () => {
   });
   it('isForcedReadOnlyAccount knows every spelling, and no other mailbox (collagesoup@gmail.com is not Amy\'s)', () => {
     for (const a of SPELLINGS) expect(isForcedReadOnlyAccount(a), a).toBe(true);
+    for (const a of NON_STRING) expect(isForcedReadOnlyAccount(a), String(a)).toBe(true);
     for (const a of OTHERS) expect(isForcedReadOnlyAccount(a), String(a)).toBe(false);
   });
 });
@@ -79,6 +89,23 @@ describe('GmailClient constructor forces readOnly for her accounts', () => {
     expect(c.readOnly).toBe(false);
     await c.archive('m1');
     expect(apiCalls).toEqual(['users.messages.modify']);
+  });
+});
+
+describe('Tier 2 r1: fromTokenFile refuses a non-string or path-ish account BEFORE opening any file', () => {
+  for (const bad of BAD_NAMES) {
+    it(`refuses ${JSON.stringify(String(bad)).replace(/@[^"]*/, '@…')} (${typeof bad})`, () => {
+      let err;
+      try { GmailClient.fromTokenFile(bad, 'collagesoup'); } catch (e) { err = e; }
+      expect(err).toBeInstanceOf(InvalidAccountNameError);
+      expect(err.code).toBe('INVALID_ACCOUNT_NAME');
+      expect(String(err.message)).not.toMatch(/@/);
+      expect(mockExistsSync).not.toHaveBeenCalled();
+      expect(mockReadFileSync).not.toHaveBeenCalled();
+    });
+  }
+  it('the constructor forces readOnly for a non-string account whose string form is hers', () => {
+    for (const a of NON_STRING) expect(new GmailClient(cfg(a)).readOnly, String(a)).toBe(true);
   });
 });
 
