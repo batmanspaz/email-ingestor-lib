@@ -24,6 +24,10 @@ describe('#3551: tax forms and passport pages the model calls a receipt never go
     '1099 NEC\nPayer ACME',
     'Consolidated 1099 Tax Statement 2025\nEXAMPLE BROKERAGE',
     'PASSPORT\nUnited States of America\nSurname DOE',
+    // lib#117 r1: glued, underscored or OCR-mangled 1099s, and passport spellings / spacing
+    'Form 1099NEC\nNonemployee compensation', '1099MISC Miscellaneous Information', 'FORM 1099R Distributions',
+    'Form1099-NEC\nPayer', 'Form 1099_NEC', '1O99-NEC Payer',
+    'PASSEPORT\nRepublique Francaise\nNom DOE', 'P A S S P O R T\nUnited States of America', 'USPASSPORT card',
   ])('%j is held', async (text) => {
     const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
     expect(r.ok === false || r.route === 'local_only').toBe(true);
@@ -45,6 +49,37 @@ describe('#3551: stop() then start() waits for our own child to exit before the 
       return c;
     });
     const f = vi.fn(async () => { if (alive > 0) return { ok: true, status: 200 }; throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); });
+    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: p, sha256: sha, port: 8089, spawn, fetch: f, startTimeoutMs: 500, pollMs: 5, killGraceMs: 300 });
+    expect((await mgr.start()).ok).toBe(true);
+    await mgr.stop();
+    expect((await mgr.start()).ok).toBe(true);
+    await mgr.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('#3551 r1: a child we stopped is always waited for, even when it answers 503 while exiting', () => {
+  it('stop() then start() does not spawn into a port our dying child still holds', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-3551b-'));
+    const p = path.join(dir, 'tiny.gguf');
+    fs.writeFileSync(p, 'synthetic weights 3551b');
+    const sha = crypto.createHash('sha256').update('synthetic weights 3551b').digest('hex');
+    let state = 'down'; // down | up | exiting
+    let holders = 0; // children bound to the port
+    const spawn = vi.fn(() => {
+      const c = { handlers: {} };
+      c.on = vi.fn((ev, fn) => { c.handlers[ev] = fn; return c; });
+      if (holders > 0) { setTimeout(() => c.handlers.exit?.(1), 2); return c; } // EADDRINUSE: exits at once
+      holders += 1;
+      setTimeout(() => { state = 'up'; }, 2);
+      c.kill = vi.fn(() => { state = 'exiting'; setTimeout(() => { holders -= 1; state = 'down'; c.handlers.exit?.(0); }, 60); return true; });
+      return c;
+    });
+    const f = vi.fn(async () => {
+      if (state === 'up') return { ok: true, status: 200 };
+      if (state === 'exiting') return { ok: false, status: 503 };
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    });
     const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: p, sha256: sha, port: 8089, spawn, fetch: f, startTimeoutMs: 500, pollMs: 5, killGraceMs: 300 });
     expect((await mgr.start()).ok).toBe(true);
     await mgr.stop();

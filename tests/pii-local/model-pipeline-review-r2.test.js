@@ -58,7 +58,7 @@ describe('r2: something already answering on the port is refused before spawn', 
     const m = tinyModel();
     let spawned = 0;
     const f = vi.fn(async () => { if (!spawned) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); await new Promise((r) => setTimeout(r, 20)); return { ok: true, status: 200 }; });
-    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn: vi.fn(() => { spawned += 1; return fakeChild(); }), fetch: f, startTimeoutMs: 500, pollMs: 5 });
+    const mgr = createLlamaServerManager({ binary: '/bin/llama-server', modelPath: m.p, sha256: m.sha, port: 8089, spawn: vi.fn(() => { spawned += 1; return fakeChild(); }), fetch: f, startTimeoutMs: 500, pollMs: 5, killGraceMs: 50 }); // fake children never emit exit: keep the bounded wait short
     const p1 = mgr.start();
     await new Promise((r) => setTimeout(r, 10));
     await mgr.stop();

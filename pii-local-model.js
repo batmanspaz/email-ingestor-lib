@@ -261,6 +261,12 @@ export function createLlamaServerManager({
       return fail(e?.code === 'E_MODEL_SHA_MISMATCH' ? 'model_sha_mismatch' : 'model_missing');
     }
     if (gen !== generation) return { ok: false, reason: 'local_model_unavailable' };
+    // A child we stopped may still hold the port while it exits (answering 200, 503 or nothing): always wait for it
+    // (bounded by killGraceMs) before looking, so it is neither mistaken for an orphan nor collided with.
+    if (exiting) {
+      await exiting;
+      if (gen !== generation) return { ok: false, reason: 'local_model_unavailable' };
+    }
     // Something already answering on our port (an orphan from an earlier run, maybe other weights) would answer our
     // health poll before our own child fails with EADDRINUSE: refuse it, never talk to an unverified server. Our own
     // previous child may still answer while it exits after stop(): wait for that exit (bounded) and look again.
