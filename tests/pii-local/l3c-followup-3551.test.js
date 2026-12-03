@@ -88,3 +88,14 @@ describe('#3551 r1: a child we stopped is always waited for, even when it answer
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe('#3551 r2: letter-spaced passport needs a space between EVERY letter', () => {
+  it.each(['Monthly Parking Pass\nPortland OR\nTotal 3.00', 'Day Pass Port Angeles Ferry\nTotal 3.00', 'Compass Portal login\nTotal 3.00'])('%j is not held', async (text) => {
+    const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
+    expect(r).toMatchObject({ ok: true, route: 'cloud_text' });
+  });
+  it.each(['P A S S P O R T\nUnited States of America', 'P A S S E P O R T\nRepublique'])('%j is still held', async (text) => {
+    const r = await createLocalPipeline(base(text))(pdf, { kind: 'pdf' });
+    expect(r.ok === false || r.route === 'local_only').toBe(true);
+  });
+});

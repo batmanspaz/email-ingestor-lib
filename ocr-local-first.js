@@ -161,8 +161,9 @@ function withTimeout(promise, ms, onTimeout) {
 // that carries the marks of a statement, tax form or medical record, is not cloud-bound: the class may be injected.
 // Broad on purpose (#3551): a false positive only costs a hold; a miss sends a tax form or passport page to the cloud.
 // No word boundaries on 1099/passport: OCR glues them to letters ('Form1099-NEC', '1099MISC', 'USPASSPORT'), misreads
-// 0 as O ('1O99') and letter-spaces headings ('P A S S P O R T').
-const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|(?<![0-9])1[O0]99(?![0-9])|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|pas+e?port|p\s?a\s?s\s?s\s?e?\s?p\s?o\s?r\s?t|driver'?s?\s+licen[cs]e/i;
+// 0 as O ('1O99') and letter-spaces headings ('P A S S P O R T': a space between EVERY letter, so 'Pass Port' / 'Compass Portal'
+// stay cloud-bound).
+const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|(?<![0-9])1[O0]99(?![0-9])|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|pas+e?port|p\s+a\s+s\s+s\s+(?:e\s+)?p\s+o\s+r\s+t|driver'?s?\s+licen[cs]e/i;
 const VETO_COUNTS = ['medical', 'id', 'passport', 'pin'];
 const VETO_KINDS = new Set(Object.entries(COUNT_KEY_OF).filter(([, k]) => VETO_COUNTS.includes(k)).map(([kind]) => kind)); // an SSN masked on a receipt is the contract's own case (R8.5)
 
