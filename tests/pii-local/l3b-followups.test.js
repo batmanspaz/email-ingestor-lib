@@ -1,7 +1,7 @@
 // #2945 L3b follow-ups (lib#112 hit the dev-rules §10.1 three-round cap), tasks.db #3550. Pinned RED from the round-3
 // re-checks (Opus + Fable); GREEN since L4a. Synthetic values only.
 import { describe, it, expect } from 'vitest';
-import { verifyLocal } from '../../pii-local-verify.js';
+import { verifyLocal, hasPersonStreetLine } from '../../pii-local-verify.js';
 
 const NEUTRAL = 'EXAMPLE CO\nTHANK YOU';
 const run = (redactedText, read = NEUTRAL) => verifyLocal({ buffer: Buffer.from('x'), redactedText, kind: 'image', streetLineCheck: true,
@@ -42,7 +42,24 @@ describe('#3550 controls: the new rules add no false holds', () => {
     'EXAMPLE CO\n6005.4831 4924.6282\nTOTAL 3.00', // dotted amounts
     'EXAMPLE CO\nMember Since 2019\nTOTAL 3.00',
     'EXAMPLE CO\nSocial media @example\nTOTAL 3.00',
-    'EXAMPLE CO\nTel 4155550100 12345\nTOTAL 3.00',
+    'EXAMPLE CO\nTel 4155550100 12344\nTOTAL 3.00', // a phone + 5 digits, 15 digits that pass Luhn: pins the 16-digit rule
   ])('ok: %j', async (t) => { expect((await run(t, t)).ok).toBe(true); });
   it.each(['Member: 12345678', 'Member 12345678', 'Social # 987654321'])('still held: %j', async (b) => { expect(await held(b)).toBe(true); });
+});
+
+// lib#121 Tier 2 review r1 (FIX-FIRST): the false-hold clears opened these leaks. A verifier: HOLD wins.
+describe('lib#121 r1: the false-hold clears open no leak', () => {
+  const STREETS = ['Jane Smith Health Center 100 Main St', 'Mary Jones Store 12 Oak Ave', 'Bob Smith Co 12 Oak Ave',
+    'Jane Smith\nHealth Center 100 Main St'];
+  it.each(STREETS)('a person street line, bare: %j', (s) => { expect(hasPersonStreetLine(s)).toBe(true); });
+  it.each(STREETS)('a person street line, under a neutral header: %j', (s) => {
+    expect(hasPersonStreetLine(`EXAMPLE CO\nTHANK YOU\nVisit again\n${s}`)).toBe(true);
+  });
+  it.each(STREETS)('held: %j', async (s) => { expect(await held(s)).toBe(true); });
+  it.each([
+    'Card 378282246310005 0126', 'Card 378282246310005 12/27', '36227206271667 1234', // Amex / Diners + expiry or digits
+    'MEMBER\nW12345678', 'Member     Group\nW12345678  G9988', 'Member - W12345678', 'Member.  W12345678',
+    'Member (ID) W12345678', 'Member Identification W12345678', 'Member W12345678', 'Member XYZ123456789',
+    'Member Nbr 12345678',
+  ])('held: %j', async (b) => { expect(await held(b)).toBe(true); });
 });
