@@ -11,6 +11,8 @@
  *   ocrLocalFirst({ocrImagePdf, ocrImage, localPipeline, cloudText, env}) -> {ocrImagePdf, ocrImage}
  *     off (default): today's functions untouched. shadow: today's result, pipeline also runs. enforce: local-only
  *     classes never leave the machine; cloud-text classes send {text, docClass} only, never pixels; held = held.
+ *     A shadow call made while the ocr.js guard is active (process flag enforce, or opts.piiMode enforce) takes the
+ *     enforce path: the seam never sends pixels while the guard says enforce.
  *
  * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms, business header lines,
  * EINs / NPIs / this year's AGI, and trims addresses to the street line.
@@ -230,6 +232,20 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
   };
 }
 
+// ── Hook 1 guard (#2945 L4b.1) ──────────────────────────────────────────────────────────────────────
+// ocr.js refuses to send pixels while the guard is active. There is no token that unlocks it (Tier 2 r1: a minted
+// token could only ever mean pixels leaving under enforce): while the guard is active, nothing may send pixels.
+/**
+ * Whether the ocr.js guard applies to a call: the process flag resolves to enforce (unknown values included, G1.3),
+ * or the caller passed opts.piiMode resolving to enforce. Either one is enough: an explicit opts.piiMode 'off' cannot
+ * switch a process-wide enforce off.
+ */
+export function piiGuardActive(opts, env = process.env) {
+  if (piiLocalOcrMode(env) === 'enforce') return true;
+  const m = opts && typeof opts === 'object' ? opts.piiMode : undefined;
+  return m !== undefined && piiLocalOcrMode({ PII_LOCAL_OCR: m }) === 'enforce';
+}
+
 // ── producer seam ───────────────────────────────────────────────────────────────────────────────────
 export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText, env = process.env } = {}) {
   const mode = piiLocalOcrMode(env);
@@ -260,14 +276,21 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
   if (mode === 'shadow') {
     // today's path is returned as soon as it is ready; the local pipeline runs beside it and is never awaited
     let inFlight = 0; // one shadow run at a time; extra runs are dropped so shadow work cannot pile up beside today's path
-    const shadow = (orig, kind) => async (buffer, ...args) => {
-      if (inFlight < 1) {
-        inFlight += 1;
-        try {
-          Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}).finally(() => { inFlight -= 1; });
-        } catch { inFlight -= 1; /* never affects today's path */ }
-      }
-      return orig(buffer, ...args);
+    // While the ocr.js guard is active (process flag enforce, unknown values included, or a per-call opts.piiMode
+    // enforce), a shadow seam takes the enforce path: the local pipeline only, the injected pixel functions are never
+    // called. Otherwise the caller's args are forwarded untouched (same objects).
+    const shadow = (orig, kind) => {
+      const optsAt = kind === 'pdf' ? 1 : 2; // ocrImagePdf(buffer, filename, opts) / ocrImage(buffer, filename, ext, opts)
+      return async (buffer, ...args) => {
+        if (piiGuardActive(args[optsAt])) return enforce(buffer, kind);
+        if (inFlight < 1) {
+          inFlight += 1;
+          try {
+            Promise.resolve(localPipeline(buffer, { kind })).catch(() => {}).finally(() => { inFlight -= 1; });
+          } catch { inFlight -= 1; /* never affects today's path */ }
+        }
+        return orig(buffer, ...args);
+      };
     };
     return { ocrImagePdf: shadow(ocrImagePdf, 'pdf'), ocrImage: shadow(ocrImage, 'image') };
   }
