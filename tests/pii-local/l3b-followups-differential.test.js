@@ -11,10 +11,9 @@ const buffer = Buffer.from('x');
 const args = (redactedText, read, streetLineCheck = true) => ({ buffer, redactedText, kind: 'image', streetLineCheck,
   deps: { tesseract: async () => read } });
 
-// The only inputs base held that head may pass: the 3 pinned false holds, plus the PR's own 'Member Since 2019'
-// control, which is the same false hold without the AUTH line.
+// The only inputs base held that head may pass: the two member false holds, plus the PR's own 'Member Since 2019'
+// control (the same false hold without the AUTH line). 'Acme Hardware LLC 100 Industrial Way' stays held (HOLD wins).
 const INTENDED_CLEARS = [
-  'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00',
   'EXAMPLE CO\nThank you for being a member\n\n12345678 items\nTOTAL 3.00',
   'EXAMPLE CO\nAccount Rep: Sam\nMember Since 2019\nAUTH 123456\nTOTAL 3.00',
   'EXAMPLE CO\nMember Since 2019\nTOTAL 3.00',
@@ -26,6 +25,7 @@ const BODIES = [
   // lib#121 review r1 repros
   'Jane Smith Health Center 100 Main St', 'Mary Jones Store 12 Oak Ave', 'Bob Smith Co 12 Oak Ave',
   'Jane Smith\nHealth Center 100 Main St', 'Jane Smith 100 Main St', 'Jane Smith LLC Services 100 Main St',
+  'Jane Smith LLC 100 Main St', 'Jane Smith Inc 100 Main St',
   'Card 378282246310005 0126', 'Card 378282246310005 12/27', '36227206271667 1234', '4111111111111 12',
   'MEMBER\nW12345678', 'Member     Group\nW12345678  G9988', 'Member - W12345678', 'Member.  W12345678',
   'Member (ID) W12345678', 'Member Identification W12345678', 'Member W12345678', 'Member XYZ123456789',
@@ -40,6 +40,7 @@ const BODIES = [
 ];
 const WHOLE = [
   ...INTENDED_CLEARS,
+  'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00',
   'EXAMPLE CO\nMember Name: Jane Roe   DOB: [REDACTED-DOB]\nTOTAL 3.00',
   'EXAMPLE CO\nAccount Holder: Jane Roe   SSN: XXX-XX-4321\nTOTAL 3.00',
   'ACME HARDWARE\nwww.acme.example\n100 Industrial Way\nTOTAL 3.00',

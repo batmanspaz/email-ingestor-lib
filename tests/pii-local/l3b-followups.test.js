@@ -25,7 +25,6 @@ describe('false holds still open', () => {
   it.each([
     'EXAMPLE CO\nMember Name: Jane Roe   DOB: [REDACTED-DOB]\nTOTAL 3.00',
     'EXAMPLE CO\nAccount Holder: Jane Roe   SSN: XXX-XX-4321\nTOTAL 3.00',
-    'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00',
     'ACME HARDWARE\nwww.acme.example\n100 Industrial Way\nTOTAL 3.00',
     'EXAMPLE CO\nThank you for being a member\n\n12345678 items\nTOTAL 3.00',
     'EXAMPLE CO\nAccount Rep: Sam\nMember Since 2019\nAUTH 123456\nTOTAL 3.00',
@@ -50,7 +49,7 @@ describe('#3550 controls: the new rules add no false holds', () => {
 // lib#121 Tier 2 review r1 (FIX-FIRST): the false-hold clears opened these leaks. A verifier: HOLD wins.
 describe('lib#121 r1: the false-hold clears open no leak', () => {
   const STREETS = ['Jane Smith Health Center 100 Main St', 'Mary Jones Store 12 Oak Ave', 'Bob Smith Co 12 Oak Ave',
-    'Jane Smith\nHealth Center 100 Main St'];
+    'Jane Smith\nHealth Center 100 Main St', 'Jane Smith LLC 100 Main St', 'Jane Smith Inc 100 Main St'];
   it.each(STREETS)('a person street line, bare: %j', (s) => { expect(hasPersonStreetLine(s)).toBe(true); });
   it.each(STREETS)('a person street line, under a neutral header: %j', (s) => {
     expect(hasPersonStreetLine(`EXAMPLE CO\nTHANK YOU\nVisit again\n${s}`)).toBe(true);
@@ -62,4 +61,14 @@ describe('lib#121 r1: the false-hold clears open no leak', () => {
     'Member (ID) W12345678', 'Member Identification W12345678', 'Member W12345678', 'Member XYZ123456789',
     'Member Nbr 12345678',
   ])('held: %j', async (b) => { expect(await held(b)).toBe(true); });
+});
+
+// Coordinator decision (lib#121 r1): a single-member LLC is often the person's home address, and a business name
+// cannot be told from a person's name without guessing. So a business word before the street on the same segment
+// never clears the line, and this false hold stays (accepted).
+describe('accepted false hold: HOLD wins', () => {
+  it('Acme Hardware LLC 100 Industrial Way is held', async () => {
+    const t = 'Acme Hardware LLC 100 Industrial Way\nTOTAL 3.00';
+    expect((await run(t, t)).ok).toBe(false);
+  });
 });
