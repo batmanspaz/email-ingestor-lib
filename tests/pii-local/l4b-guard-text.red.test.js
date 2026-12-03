@@ -86,7 +86,7 @@ describe('L4b.1 off / unset: the SDK request is byte-identical to today', () => 
   });
 });
 
-describe('L4b.1 enforce: no pixels without a token minted by ocrLocalFirst', () => {
+describe('L4b.1 enforce: no pixels while the guard is active (no token can unlock it)', () => {
   const FORGED = [undefined, null, 'cleared', 'true', true, 1, {}, Object.freeze({ cleared: true }), JSON.parse('{"piiCleared":true}')];
   it.each(FORGED.map((t, i) => [i, t]))('env enforce, forged token #%s -> E_PII_NOT_CLEARED, zero SDK calls (pdf + image)', async (_i, token) => {
     process.env.PII_LOCAL_OCR = 'enforce';
@@ -121,24 +121,54 @@ describe('L4b.1 enforce: no pixels without a token minted by ocrLocalFirst', () 
     expect(e.code).toBe('E_PII_NOT_CLEARED');
     expect(String(e.message)).not.toMatch(/tax-return|\/Users/);
   });
-  it('a token minted by ocrLocalFirst (shadow seam, process env enforce) lets today\'s request through once; it is single-use', async () => {
+  // Tier 2 r1 (lib#124 @ dcf8c14, FIX-FIRST x3): a shadow seam used to MINT a clearance token exactly when the guard
+  // was active, so pixels left under enforce (seam env override, per-call piiMode:'enforce', token harvest). There is
+  // no token any more: while the guard is active, a shadow seam takes the enforce path (local pipeline only) and the
+  // injected pixel functions are never called.
+  const heldLocal = () => vi.fn(async () => ({ ok: false, held: true, reason: 'vision_unavailable' }));
+  it('MUST REFUSE: process enforce + a seam built with env shadow -> no pixels, the local (enforce) path runs', async () => {
     process.env.PII_LOCAL_OCR = 'enforce';
     const { ocrImagePdf: realPdf, ocrImage: realImg } = await ocr();
     const { ocrLocalFirst } = await seam();
-    const seen = [];
-    const spyPdf = vi.fn((buf, name, opts) => { seen.push(opts); return realPdf(buf, name, opts); });
-    const s = ocrLocalFirst({ ocrImagePdf: spyPdf, ocrImage: realImg, localPipeline: vi.fn(async () => ({ ok: false, held: true, reason: 'vision_unavailable' })), env: { PII_LOCAL_OCR: 'shadow' } });
-    const callerOpts = { costTracker: tracker(), log: quiet };
-    const r = await s.ocrImagePdf(PDF, 'synthetic.pdf', callerOpts);
-    expect(r.ok).toBe(true);
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(sha(mockCreate.mock.calls[0])).toBe(TODAY_PDF_ARGS_SHA); // the token never reaches the SDK
-    expect(callerOpts.piiCleared).toBeUndefined(); // the caller's opts are not mutated
-    // replaying the same token is refused
-    await expect(realPdf(PDF, 'synthetic.pdf', { ...callerOpts, piiCleared: seen[0].piiCleared })).rejects.toMatchObject({ code: 'E_PII_NOT_CLEARED' });
-    // images too (4-arg signature)
-    const r2 = await s.ocrImage(IMG, 'synthetic.jpg', '.jpg', { costTracker: tracker(), log: quiet });
-    expect(r2.ok).toBe(true);
+    const spyPdf = vi.fn(realPdf);
+    const spyImg = vi.fn(realImg);
+    const local = heldLocal();
+    const s = ocrLocalFirst({ ocrImagePdf: spyPdf, ocrImage: spyImg, localPipeline: local, env: { PII_LOCAL_OCR: 'shadow' } });
+    expect(await s.ocrImagePdf(PDF, 'synthetic.pdf', { costTracker: tracker(), log: quiet })).toMatchObject({ ok: false, failureReason: 'pii_held', heldReason: 'vision_unavailable' });
+    expect(await s.ocrImage(IMG, 'synthetic.jpg', '.jpg', { costTracker: tracker(), log: quiet })).toMatchObject({ ok: false, failureReason: 'pii_held' });
+    expect(spyPdf).not.toHaveBeenCalled();
+    expect(spyImg).not.toHaveBeenCalled();
+    expect(local).toHaveBeenCalledTimes(2);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+  it('MUST REFUSE: process shadow + per-call opts.piiMode "enforce" through a shadow seam -> no pixels', async () => {
+    process.env.PII_LOCAL_OCR = 'shadow';
+    const { ocrImagePdf: realPdf, ocrImage: realImg } = await ocr();
+    const { ocrLocalFirst } = await seam();
+    const spyPdf = vi.fn(realPdf);
+    const spyImg = vi.fn(realImg);
+    const s = ocrLocalFirst({ ocrImagePdf: spyPdf, ocrImage: spyImg, localPipeline: heldLocal() });
+    expect((await s.ocrImagePdf(PDF, 'synthetic.pdf', { piiMode: 'enforce' })).ok).toBe(false);
+    expect((await s.ocrImage(IMG, 'synthetic.jpg', '.jpg', { piiMode: 'enforce' })).ok).toBe(false);
+    expect(spyPdf).not.toHaveBeenCalled();
+    expect(spyImg).not.toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+  it('MUST REFUSE: nothing to harvest - the injected pixel function is never handed anything while the guard is active', async () => {
+    process.env.PII_LOCAL_OCR = 'enforce';
+    const { ocrLocalFirst } = await seam();
+    const harvest = vi.fn();
+    const s = ocrLocalFirst({ ocrImagePdf: harvest, ocrImage: harvest, localPipeline: heldLocal(), env: { PII_LOCAL_OCR: 'shadow' } });
+    await s.ocrImagePdf(PDF, 'synthetic.pdf', {});
+    await s.ocrImage(IMG, 'synthetic.jpg', '.jpg', {});
+    expect(harvest).not.toHaveBeenCalled();
+  });
+  it('no token mechanism exists: the seam exports no mint/consume function, and ocr.js refuses every piiCleared under enforce', async () => {
+    const mod = await seam();
+    expect(mod.consumePiiClearance).toBeUndefined();
+    expect(Object.keys(mod).filter((k) => /clear|mint|token/i.test(k))).toEqual([]);
+    const src = fs.readFileSync(path.join(ROOT, 'ocr-local-first.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'ocr.js'), 'utf8');
+    expect(src).not.toMatch(/WeakSet|mintPiiClearance|consumePiiClearance/);
   });
   it('a shadow seam leaves the args untouched when the guard is not active (process env shadow)', async () => {
     process.env.PII_LOCAL_OCR = 'shadow';
@@ -218,6 +248,22 @@ describe('L4b.2 extractFromRedactedText: Haiku text only, verifier first', () =>
       await expect(extractFromRedactedText({ text, docClass: 'receipt' }, {})).rejects.toBeInstanceOf(Error);
     }
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+  // Tier 2 r1 NIT (lib#124): the call exists only for the structured fields (rawText is the caller's own text), so a
+  // reply with no parseable JSON is a failed extraction, never ok:true with nothing extracted.
+  it.each([
+    ['an empty reply', { content: [], usage: { input_tokens: 40, output_tokens: 0 }, stop_reason: 'end_turn' }],
+    ['a refusal', { content: [{ type: 'text', text: 'I cannot help with that.' }], usage: { input_tokens: 40, output_tokens: 6 }, stop_reason: 'end_turn' }],
+    ['prose, not JSON', { content: [{ type: 'text', text: 'This looks like a receipt from a hardware store.' }], usage: { input_tokens: 40, output_tokens: 9 }, stop_reason: 'end_turn' }],
+    ['JSON cut at max_tokens', { content: [{ type: 'text', text: '{"document_type": "receipt", "vendor": "Exa' }], usage: { input_tokens: 40, output_tokens: 8192 }, stop_reason: 'max_tokens' }],
+  ])('%s -> schema-valid failure api_error (unparseable_response), cost still recorded', async (_n, resp) => {
+    mockCreate.mockResolvedValue(resp);
+    const { extractFromRedactedText } = await ocr();
+    const t = tracker();
+    const r = await extractFromRedactedText({ text: CLEAN, docClass: 'receipt' }, { costTracker: t, log: quiet });
+    expect(validate(r), JSON.stringify(validate.errors)).toBe(true);
+    expect(r).toEqual({ ok: false, failureReason: 'api_error', detail: 'unparseable_response' });
+    expect(t.record).toHaveBeenCalledTimes(1);
   });
   it('cost cap -> failure cost_cap (schema-valid), no SDK call', async () => {
     const { extractFromRedactedText } = await ocr();
