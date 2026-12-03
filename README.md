@@ -20,7 +20,9 @@ import { GmailClient, poll, checkAndForward, createLogger } from '../../../share
 - **readonly-guard.js** — Enforced read-only accounts, for any mailbox that must never be modified by
   ingestion (e.g. emilee.stone@collagesoup.com). `new GmailClient({ ..., readOnly: true })` or
   `GmailClient.fromTokenFile(addr, entity, { readOnly: true })`. Amy's two mailboxes (`FORCED_READ_ONLY_ACCOUNTS`,
-  tasks.db #3407) are read-only whatever the caller passes, every spelling. Defence in depth, four layers:
+  tasks.db #3407) are read-only whatever the caller passes, every spelling. A WRITABLE client also asks Gmail once,
+  before its first write, which mailbox its token opens (`getProfile`), and refuses every write if that is one of
+  Amy's (a copied or renamed token). Defence in depth, four layers:
   1. **Proxy** — the raw googleapis client is wrapped so ONLY `get` / `list` / `getProfile` go through;
      every other call (modify, batchModify, trash, send, drafts, labels, settings, watch, and any method
      added later) throws `ReadOnlyAccountError` (`code: 'READ_ONLY_ACCOUNT'`). Per-call `params` and

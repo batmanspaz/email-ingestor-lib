@@ -17,7 +17,7 @@ import { randomBytes } from 'crypto';
 import {
   guardGmailApi, denyWrite, emitDenial, ReadOnlyScopeError, TokenFileInvalidError, TokenFileMissingError,
   RefreshTokenMissingError, OAuthClientFileError, READONLY_SCOPE, safeScopeList, isForcedReadOnlyAccount,
-  InvalidAccountNameError,
+  InvalidAccountNameError, guardForcedIdentity,
 } from './readonly-guard.js';
 
 const CRED_DIR = path.join(os.homedir(), 'claude/shared/config/credentials');
@@ -342,7 +342,8 @@ export class GmailClient {
         value: guardGmailApi(gmail, this.account, this.#accountLabel), writable: false, configurable: false, enumerable: true,
       });
     } else {
-      this._gmail = gmail;
+      // #3407: a writable client checks the mailbox its token really opens before its first write (readonly-guard.js).
+      this._gmail = guardForcedIdentity(gmail, this.account, this.#accountLabel);
     }
   }
 

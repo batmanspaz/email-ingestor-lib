@@ -537,3 +537,47 @@ export function guardGmailApi(gmail, account, accountLabel) {
     });
   return wrap(gmail, []);
 }
+
+/**
+ * Defence in depth for a WRITABLE client (tasks.db #3407, Tier 2 r1 of #110 / #408): the account name a caller passes
+ * (and the token file it names) is only a claim; the token's AUTHENTICATED mailbox is the truth. Before the first
+ * non-read call, users.getProfile is asked once which mailbox the token opens. If it is one of
+ * FORCED_READ_ONLY_ACCOUNTS (a copied or renamed Amy token), every write is refused with ReadOnlyAccountError.
+ * Reads (READ_VERBS) never trigger the check. Fails closed: if the profile cannot be read, the write is not made
+ * (the next write tries the profile again).
+ *
+ * @param {object} gmail — google.gmail({version:'v1'}) client
+ * @param {string} account — the claimed address (masked in errors)
+ * @param {string} [accountLabel]
+ * @returns {object} a Proxy with the same shape as `gmail`
+ */
+export function guardForcedIdentity(gmail, account, accountLabel) {
+  let verified = null;
+  const verify = () => {
+    if (!verified) {
+      verified = Promise.resolve()
+        .then(() => gmail.users.getProfile({ userId: 'me' }))
+        .then((r) => {
+          const who = r?.data?.emailAddress;
+          if (typeof who !== 'string' || !who) throw new Error('could not verify which mailbox the token opens; refusing the write');
+          if (isForcedReadOnlyAccount(who)) denyWrite(account, 'write (token authenticates as a forced read-only mailbox)', accountLabel);
+        });
+      verified.catch(() => { verified = null; });
+    }
+    return verified;
+  };
+  const wrap = (obj) =>
+    new Proxy(Object.create(null), {
+      get(_shell, prop) {
+        const value = Reflect.get(obj, prop, obj);
+        if (typeof prop === 'symbol') return value;
+        if (typeof value === 'function') {
+          if (READ_VERBS.has(prop)) return (...args) => value.apply(obj, args);
+          return (...args) => verify().then(() => value.apply(obj, args));
+        }
+        if (value && typeof value === 'object' && prop !== 'context' && prop !== '_options' && prop !== 'auth' && prop !== 'google') return wrap(value);
+        return value;
+      },
+    });
+  return wrap(gmail);
+}

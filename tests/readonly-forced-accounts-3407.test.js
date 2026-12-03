@@ -18,7 +18,7 @@ vi.mock('googleapis', () => {
   const modify = () => { apiCalls.push('users.messages.modify'); return Promise.resolve({}); };
   const gmail = vi.fn().mockImplementation(() => {
     const root = { context: { ok: true } };
-    const users = { messages: { modify, list: () => { apiCalls.push('users.messages.list'); return Promise.resolve({ data: {} }); } } };
+    const users = { getProfile: () => Promise.resolve({ data: { emailAddress: 'paul@collagesoup.com' } }), messages: { modify, list: () => { apiCalls.push('users.messages.list'); return Promise.resolve({ data: {} }); } } };
     Object.defineProperty(root, 'users', { value: users, writable: false, configurable: false, enumerable: true });
     return root;
   });
