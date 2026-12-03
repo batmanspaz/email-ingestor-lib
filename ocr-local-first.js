@@ -159,7 +159,8 @@ function withTimeout(promise, ms, onTimeout) {
 
 // A document the model calls a receipt/invoice but whose rules found medical / ID / passport / PIN values, or
 // that carries the marks of a statement, tax form or medical record, is not cloud-bound: the class may be injected.
-const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|\bform\s+1099\b|\b1099-(?:nec|misc|int|div|r|k|b|g|s|sa|q|oid|patr)\b|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|\bpassport\s*(?:no\b|number|#)|driver'?s?\s+licen[cs]e/i;
+// Broad on purpose (#3551): a false positive only costs a hold; a miss sends a tax form or passport page to the cloud.
+const LOCAL_ONLY_MARKERS = /\bform\s+1040\b|\bw-2\b|\b1099\b|explanation\s+of\s+benefits|beginning\s+balance|ending\s+balance|statement\s+period|\bdiagnos[ie]s\b|\bdate\s+of\s+birth\b|\bpassport\b|driver'?s?\s+licen[cs]e/i;
 const VETO_COUNTS = ['medical', 'id', 'passport', 'pin'];
 const VETO_KINDS = new Set(Object.entries(COUNT_KEY_OF).filter(([, k]) => VETO_COUNTS.includes(k)).map(([kind]) => kind)); // an SSN masked on a receipt is the contract's own case (R8.5)
 
