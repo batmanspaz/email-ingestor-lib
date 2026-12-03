@@ -25,56 +25,79 @@ function asciiDigits(s) {
     return ch;
   });
 }
-/** NFKC, ASCII digits, dash-likes -> '-', odd spaces -> ' ', zero-width and soft hyphen removed. */
+// Cross-script lookalikes (Cyrillic / Greek) mapped to the Latin letter they imitate; OCR folding then turns them
+// into digits like any other confusable ('432О' -> '4320').
+const XSCRIPT = {
+  'О': 'O', 'о': 'o', 'І': 'I', 'і': 'i', 'Ӏ': 'I', 'ӏ': 'l', 'Ѕ': 'S', 'ѕ': 's', 'В': 'B', 'Т': 'T', 'А': 'A', 'З': '3',
+  'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P',
+};
+const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
+/**
+ * NFKC, ASCII digits, cross-script lookalikes -> Latin, dash-likes -> '-', odd spaces -> ' '. Every invisible
+ * character is removed: format chars (zero-width, bidi, tags, soft hyphen), combining and enclosing marks, and
+ * variation selectors — a value split by one ('9️87-65-4321') must still read as the value.
+ */
 export function normalise(text) {
   let t = String(text ?? '').normalize('NFKC');
-  t = t.replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u034f\u180e\u061c\r]/g, '');
+  t = t.replace(/[\p{Cf}\p{Mn}\p{Me}\r]/gu, '');
+  t = t.replace(XSCRIPT_RE, (c) => XSCRIPT[c]);
   // MICR (check line) symbols: transit, amount, on-us, dash become spaces so their numbers stand alone.
-  t = t.replace(/[\u2446-\u2449]/g, ' ');
-  t = t.replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d\u00b7\u2043\u30fc\u02d7]/g, '-');
-  t = t.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000\t]/g, ' ');
+  t = t.replace(/[⑆-⑉]/g, ' ');
+  t = t.replace(/[‐-―−﹘﹣－·⁃ー˗]/g, '-');
+  t = t.replace(/[  -   　\t]/g, ' ');
   return asciiDigits(t);
 }
 
-const CONFUSABLE = { O: '0', o: '0', D: '0', Q: '0', l: '1', I: '1', i: '1', '|': '1', S: '5', s: '5', B: '8', Z: '2', z: '2', G: '6', T: '7', g: '9', q: '9' };
+const CONFUSABLE = { O: '0', o: '0', D: '0', Q: '0', l: '1', I: '1', i: '1', '|': '1', '!': '1', S: '5', s: '5', B: '8', b: '6', Z: '2', z: '2', G: '6', T: '7', g: '9', q: '9', A: '4' };
 const CONF_CHARS = Object.keys(CONFUSABLE).join('').replace(/[|\\\]^-]/g, '\\$&');
-const GROUP_RE = new RegExp(`[0-9${CONF_CHARS}]+`, 'g');
+const RUN_RE = new RegExp(`[0-9${CONF_CHARS}]+`, 'g');
+const SEP_GAP = /^[ ._/~-]{1,3}$/;
 
 /**
- * OCR-confusion folding over WHOLE digit groups. A token (split on spaces and dashes) made only of digits and
- * confusable letters is folded to digits when it contains a digit itself, or when a neighbouring token (one
- * space or dash away) is mostly digits. That second rule is the L2 finding: OCR can turn a whole 4-digit group
- * of a card into letters ('SSSS 5555 5555 4444'), and folding only tokens that already hold a digit misses it.
+ * OCR-confusion folding over runs of digits and confusable letters. A run folds when it holds a digit itself
+ * ('SSN:9B7-65-4321', '432l.'), or when it is a whole word on its own (not part of a longer word) next to a run that
+ * is mostly digits or already folded — repeated until stable, so 'llll llll' after '4111 1111' folds too.
  * Length-preserving, so line structure is kept.
  */
 export function foldConfusions(text) {
   const t = normalise(text);
-  const toks = [];
-  const re = /[^\s-]+/g;
-  let m;
-  while ((m = re.exec(t))) toks.push({ s: m[0], i: m.index });
-  const fullConf = new RegExp(`^[0-9${CONF_CHARS},./]*[0-9${CONF_CHARS}]$`); // '1Z3,456' and '0l/02/1980' are digit groups too
-  const digitish = (tok) => tok && fullConf.test(tok.s) && /\d/.test(tok.s) && (tok.s.match(/\d/g).length / tok.s.length) >= 0.5;
+  const isLetter = (c) => c !== undefined && /[A-Za-z]/.test(c);
+  const runs = [];
+  for (const m of t.matchAll(RUN_RE)) {
+    const s = m[0];
+    const i = m.index;
+    const e = i + s.length;
+    const hasDigit = /\d/.test(s);
+    if (!hasDigit && (isLetter(t[i - 1]) || isLetter(t[e]))) continue; // part of a word ('SSN', 'Total')
+    runs.push({ s, i, e, fold: hasDigit, digitish: hasDigit && s.match(/\d/g).length / s.length >= 0.5 });
+  }
+  for (let pass = 0, changed = true; changed && pass < 8; pass++) {
+    changed = false;
+    runs.forEach((r, k) => {
+      if (r.fold) return;
+      // a letters-only run is a damaged digit GROUP only when it sits one separator from digits and has a group's
+      // length: 4 ('SSSS 5555'), or 2-3 joined by a dash ('9B7-SS-4321'). 'DL D1196854   DOB 12/17' stays words.
+      const near = (o) => {
+        if (!o || !(o.digitish || o.fold)) return false;
+        const gap = o.e <= r.i ? t.slice(o.e, r.i) : t.slice(r.e, o.i);
+        return gap.length === 1 && SEP_GAP.test(gap) && (r.s.length === 4 || (gap === '-' && r.s.length >= 2 && r.s.length <= 3));
+      };
+      if (near(runs[k - 1]) || near(runs[k + 1])) { r.fold = true; r.digitish = true; changed = true; }
+    });
+  }
   const out = t.split('');
-  toks.forEach((tok, k) => {
-    if (!fullConf.test(tok.s)) return;
-    const gapPrev = k > 0 ? t.slice(toks[k - 1].i + toks[k - 1].s.length, tok.i) : null;
-    const gapNext = k < toks.length - 1 ? t.slice(tok.i + tok.s.length, toks[k + 1].i) : null;
-    const near = (gap) => gap !== null && /^[ -]{1,3}$/.test(gap);
-    const fold = /\d/.test(tok.s) || (near(gapPrev) && digitish(toks[k - 1])) || (near(gapNext) && digitish(toks[k + 1]));
-    if (!fold) return;
-    for (let j = 0; j < tok.s.length; j++) {
-      const c = tok.s[j];
-      if (CONFUSABLE[c] !== undefined) out[tok.i + j] = CONFUSABLE[c];
-    }
-  });
+  for (const r of runs) {
+    if (!r.fold) continue;
+    for (let j = 0; j < r.s.length; j++) if (CONFUSABLE[r.s[j]] !== undefined) out[r.i + j] = CONFUSABLE[r.s[j]];
+  }
   return out.join('');
 }
 
-// Masks the pipeline writes (contract D11). Removed before scanning so a mask never reads as a value.
+// Masks the pipeline writes (contract D11). Removed before scanning so a mask never reads as a value — but only a
+// WHOLE mask: 'XXX-XX-987654321' is a mask glued to a value, and the digits stay visible to the scan.
 const MASK_TOKENS = {
-  ssn: /X{3}-X{2}-(\d{4})/g,
-  card: /X{4}-X{4}-X{4}-(\d{4})/g,
+  ssn: /(?<![\dX])X{3}-X{2}-(\d{4})(?!\d)/g,
+  card: /(?<![\dX])X{4}-X{4}-X{4}-(\d{4})(?!\d)/g,
   bank_account: /\[REDACTED-BANK\]/g,
   routing: /\[REDACTED-(?:ROUTING|BANK)\]/g,
   dob: /\[REDACTED-DOB\]/g,
@@ -85,7 +108,8 @@ const MASK_TOKENS = {
   medical_id: /\[REDACTED-MEDICAL-ID\]/g,
   diagnosis: /\[REDACTED-DX\]/g,
 };
-const ANY_MASK = /X{3}-X{2}-\d{4}|X{4}-X{4}-X{4}-\d{4}|\[REDACTED-[A-Z-]+\]/g;
+const ANY_MASK = /(?<![\dX])X{3}-X{2}-\d{4}(?!\d)|(?<![\dX])X{4}-X{4}-X{4}-\d{4}(?!\d)|\[REDACTED-[A-Z-]+\]/g;
+const HAS_SSN_MASK = /(?<![\dX])X{3}-X{2}-\d{4}(?!\d)/;
 
 // ── value finders (on folded text) ──────────────────────────────────────────────────────────────────
 function luhn(d) {
@@ -103,37 +127,63 @@ function aba(d) {
   return (3 * (n[0] + n[3] + n[6]) + 7 * (n[1] + n[4] + n[7]) + (n[2] + n[5] + n[8])) % 10 === 0;
 }
 
-// Label sets (verifier's own wording; broader than the detector's).
+// Label sets (verifier's own wording; broader than the detector's). Bare everyday words ('group', 'policy', 'dan')
+// are not labels: 'Group No.' and 'Policy #' are.
 const L = {
   ssn: /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss\s*#|soc\.?\s*sec|itin|tin|social\s+security(?:\s+(?:number|no\.?|#))?|taxpayer\s+id\w*)(?![a-z])/gi,
-  routing: /(?<![A-Za-z])(?:routing|rtn|aba|transit)(?![a-z])/gi,
-  bank_account: /(?<![A-Za-z])(?:account|acct|a\/c|dan)(?![a-z])/gi,
-  dob: /(?<![A-Za-z])(?:dob|d\.o\.b|date\s+of\s+birth|birth\s*(?:date|day)|born)(?![a-z])/gi,
-  medical_id: /(?<![A-Za-z])(?:member|subscriber|group|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi|policy)(?![a-z])/gi,
-  passport: /(?<![A-Za-z])passport(?![a-z])/gi,
-  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|dl|state\s+id|license\s+(?:no|number|#))(?![a-z])/gi,
+  routing: /(?<![A-Za-z])(?:r[o0]uting|rtn|aba|transit)(?![a-z])/gi,
+  bank_account: /(?<![A-Za-z])(?:acc[o0]unt|acct|a\/c)(?![a-z])/gi,
+  dob: /(?<![A-Za-z])(?:dob|d\.o\.b|d[a-z]te\s+[o0]f\s+b[i1l]rth|birth\s*(?:date|day)|born)(?![a-z])/gi,
+  medical_id: /(?<![A-Za-z])(?:member|subscriber|(?:group|policy)\s*(?:no\.?|number|#|id)|claim|mrn|medical\s+record|patient\s+account|rx|prescription|mbi)(?![a-z])/gi,
+  passport: /(?<![A-Za-z])passp?ort(?![a-z])/gi,
+  dl_id: /(?<![A-Za-z])(?:driver'?s?\s+licen[cs]e|c?dl|lic(?:en[cs]e)?\s*(?:#|no\.?|number)|state\s+id)(?![a-z])/gi,
   efile_pin: /(?<![A-Za-z])pin(?![a-z])/gi,
-  agi: /(?<![A-Za-z])(?:prior[\s-]*year|py|last[\s-]*year'?s?)\s+(?:agi|adjusted\s+gross)/gi,
-  diagnosis: /(?<![A-Za-z])(?:dx|icd[\s-]*10|diagnosis|cpt|procedure\s+code)(?![a-z])/gi,
+  agi: /(?<![A-Za-z])(?:prior[\s-]*year|py|last[\s-]*year'?s?)\s+(?:agi|adjusted\s+gross)/gi, // contract: prior-year AGI only
+  diagnosis: /(?<![A-Za-z])(?:dx|icd(?:[\s-]*10(?:[\s-]*cm)?)?|diagnos[ie]s|cpt|procedure(?:\s+code)?)(?![a-z])/gi,
 };
-const WINDOW = 48;
+const ALL_LABELS = Object.values(L);
+const SSN_WORD = /ssn|s\.s\.n|ss\s*#|soc|social/i;
+const MAX_WINDOW = 120;
+const ALNUM_KINDS = new Set(['medical_id', 'passport', 'dl_id', 'diagnosis']);
 const VALUE = {
-  ssn: { re: /(?<!\d)\d(?:[ -]{0,2}\d){8}(?!\d)/g, ok: (v) => !/^\d{2}-\d{7}$/.test(v.trim()) },
+  ssn: { re: /(?<!\d)\d(?:[ ._/~-]{0,2}\d){8}(?!\d)/g, ok: (v, lab) => !/^\d{2}-\d{7}$/.test(v.trim()) || SSN_WORD.test(lab) },
   routing: { re: /(?<!\d)\d(?:[ -]?\d){8}(?!\d)/g, ok: () => true },
   bank_account: { re: /(?<!\d)\d(?:[ -]?\d){5,16}(?!\d)/g, ok: () => true },
-  dob: { re: /(?<!\d)(?:\d{1,2}\s?[/.-]\s?\d{1,2}\s?[/.-]\s?\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?!\d)/g, ok: () => true },
-  medical_id: { re: /(?<![0-9A-Za-z])[A-Za-z0-9-]{4,24}(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 3 },
-  passport: { re: /(?<![0-9A-Za-z])[A-Za-z0-9]{6,12}(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 5 },
-  dl_id: { re: /(?<![0-9A-Za-z])[A-Za-z0-9-]{5,18}(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 5 },
+  dob: { re: /(?<!\d)(?:\d{1,2}\s?[/.-]\s?\d{1,2}\s?[/.-]\s?\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2} \d{1,2} \d{4}|\d{8}|\d{1,2}[ -][A-Za-z]{3,9}\.?[ ,-]+\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?!\d)/g, ok: () => true },
+  medical_id: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9-]{4,24}|[A-Za-z]{0,4} ?\d{3}(?: \d{3}){1,4})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 3 },
+  passport: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9]{6,12}|\d{3,6} \d{3,6})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 5 },
+  dl_id: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9-]{5,18}|[A-Za-z]{0,2}\d{3}(?: \d{3}){1,4})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 5 },
   efile_pin: { re: /(?<!\d)\d{5,6}(?!\d)/g, ok: () => true },
   agi: { re: /(?<![\d-])\d{1,3}(?:[, ]\d{3})+(?![\d-])|(?<![\d-])\d{4,7}(?![\d-])/g, ok: () => true }, // never an EIN's digits
-  diagnosis: { re: /(?<![0-9A-Za-z])(?:[A-TV-Z]\d[0-9AB](?:\.[0-9A-Z]{1,4})?|\d{4}[0-9FTU])(?![0-9A-Za-z])/g, ok: () => true },
+  diagnosis: { re: /(?<![0-9A-Za-z])(?:[A-Z]\d[0-9AB](?:\.?[0-9A-Z]{1,4})?|\d{4}[0-9FTU])(?![0-9A-Za-z])/gi, ok: () => true },
 };
-const MBI = /(?<![0-9A-Za-z])[1-9][AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y]\d[ -]?[AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y]\d[ -]?[AC-HJKMNP-RT-Y]{2}\d{2}(?![0-9A-Za-z])/g;
-const SSN_SHAPE = /(?<![\dX])\d{3}[ -]{1,3}(?:\n\s*)?\d{2}[ -]{1,3}(?:\n\s*)?\d{4}(?![\d])/g;
-// Any run of digit groups (1-3 spaces/dashes between), digit-only boundaries. Every span of whole groups with
-// 13-19 digits is tried with Luhn, from every group start (broader than the rules layer on purpose).
-const CARD_RUN = /(?<!\d)\d+(?:[ -]{1,3}\d+)*(?!\d)/g;
+const MBI = /(?<![0-9A-Za-z])[1-9][AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y]\d[ .-]{0,2}[AC-HJKMNP-RT-Y][0-9AC-HJKMNP-RT-Y]\d[ .-]{0,2}[AC-HJKMNP-RT-Y]{2}\d{2}(?![0-9A-Za-z])/g;
+const SEP = '(?:[ ._/~-]{1,3}|[ ]*\\n[ ]*)';
+const SSN_SHAPE = new RegExp(`(?<!\\d)\\d{3}${SEP}\\d{2}${SEP}\\d{4}(?!\\d)`, 'g');
+// Any run of digit groups (separators: up to 4 of space/dot/slash/dash, or a line break), digit-only boundaries.
+const CARD_RUN = /(?<!\d)\d+(?:(?:[ ._/-]{1,4}|[ ]*\n[ ]*)\d+)*(?!\d)/g;
+const LABEL_ONLY_REST = /^[\s:#.()/-]*$/;
+
+/** Window after a label: the rest of its line; a label with nothing after it but no colon reads the next line too. */
+function labelWindow(t, from, kind) {
+  let eol = t.indexOf('\n', from);
+  if (eol < 0) eol = t.length;
+  let win = t.slice(from, Math.min(eol, from + MAX_WINDOW));
+  // ...and stops at the next label of any kind: 'Account number 0001…    Routing number 1238…' are two values.
+  const cut = (w) => {
+    let at = w.length;
+    for (const re of ALL_LABELS) { re.lastIndex = 0; const m = re.exec(w); if (m && m.index > 0 && m.index < at) at = m.index; }
+    return w.slice(0, at);
+  };
+  win = cut(win);
+  const rest = win.replace(/(?<![A-Za-z])(?:number|no\.?|num|#|id)(?![a-z])/gi, '');
+  if (kind !== 'efile_pin' && eol < t.length && !/\d/.test(win) && (LABEL_ONLY_REST.test(rest) || !/:/.test(win))) {
+    let eol2 = t.indexOf('\n', eol + 1);
+    if (eol2 < 0) eol2 = t.length;
+    win = cut(t.slice(from, Math.min(eol2, from + MAX_WINDOW)));
+  }
+  return win;
+}
 
 /**
  * Every private value in `text`, as {kind, value} where value is the comparison key (digits, or the MBI).
@@ -143,51 +193,62 @@ export function findPrivateValues(text) {
   const folded = foldConfusions(text);
   const raw = normalise(text);
   const found = [];
-  const add = (kind, value) => { if (!found.some((f) => f.kind === kind && f.value === value)) found.push({ kind, value }); };
+  const seen = new Set();
+  const add = (kind, value) => { const k = `${kind}\u0000${value}`; if (!seen.has(k)) { seen.add(k); found.push({ kind, value }); } };
 
-  for (const m of folded.matchAll(SSN_SHAPE)) {
-    const d = onlyDigits(m[0]);
-    if (!/^\d{2}-\d{7}$/.test(m[0])) add('ssn', d);
+  // A mask glued to more digits is no mask: 'XXX-XX-987654321'.
+  for (const m of raw.matchAll(/X{3}-X{2}-(\d{5,})|X{4}-X{4}-X{4}-(\d{5,})/g)) add(m[1] ? 'ssn' : 'card', m[1] ?? m[2]);
+  // A letter from another script inside a long digit token: an evasion, not text.
+  for (const m of raw.matchAll(/\S+/g)) {
+    if (/[^\x00-\x7F]/.test(m[0]) && /\p{L}/u.test(m[0].replace(/[A-Za-z]/g, '')) && (m[0].match(/\d/g) || []).length >= 5) add('unknown', onlyDigits(m[0]));
   }
+  for (const m of folded.matchAll(SSN_SHAPE)) add('ssn', onlyDigits(m[0]));
   for (const m of folded.matchAll(CARD_RUN)) {
-    const groups = m[0].match(/\d+/g);
+    const groups = [...m[0].matchAll(/\d+/g)].map((g) => ({ d: g[0], i: g.index }));
+    const sepAfter = (k) => m[0].slice(groups[k].i + groups[k].d.length, groups[k + 1].i);
     for (let g = 0; g < groups.length; g++) {
-      // card-shaped spans only: they start on a 4-digit group (any group, so a garbled prefix does not hide the
-      // card) or are one unbroken 13-19 digit group. Order numbers like 112-3456789-1234567 stay out.
-      if (groups[g].length !== 4 && (groups[g].length < 13 || groups[g].length > 19)) continue;
+      const gl = groups[g].d.length;
+      // card-shaped starts: a 4-digit group, one unbroken 13-19 digit group, or (only with plain-space separators,
+      // never dashes: order numbers like 112-3456789-1234567 stay out) any group of 4+ digits.
+      const spaceNext = g + 1 < groups.length && sepAfter(g) === ' ';
+      if (gl !== 4 && (gl < 13 || gl > 19) && !(gl >= 4 && spaceNext)) continue;
       let d = '';
+      let odd = false; // a dot, slash or line break between groups: then only 4-4-4-4 / 4-6-5 shapes count
       for (let h = g; h < groups.length; h++) {
-        d += groups[h];
+        if (h > g && !/^[ -]+$/.test(sepAfter(h - 1))) odd = true;
+        d += groups[h].d;
         if (d.length > 19) break;
-        if (d.length >= 13 && luhn(d)) add('card', d);
+        if (d.length < 13 || !luhn(d)) continue;
+        const lens = groups.slice(g, h + 1).map((x) => x.d.length).join(',');
+        if (odd && !/^4(,4)+$/.test(lens) && lens !== '4,6,5') continue;
+        add('card', d);
       }
     }
   }
-  // A check's MICR line has no labels: the transit symbol marks routing + account numbers on that line.
+  // A check's MICR line has no labels: the transit symbol (or its ASCII stand-in '|:') marks routing + account.
   for (const line of String(text ?? '').split('\n')) {
-    if (!/[\u2446-\u2449]/.test(line)) continue;
+    if (!/[⑆-⑉]/.test(line) && !/\|:?\s?\d{9}\s?\|/.test(line)) continue;
     for (const m of normalise(line).matchAll(/(?<!\d)\d{6,17}(?!\d)/g)) {
       add(m[0].length === 9 && aba(m[0]) ? 'routing' : 'bank_account', m[0]);
     }
   }
-  for (const m of raw.toUpperCase().matchAll(MBI)) add('medical_id', m[0].replace(/[ -]/g, ''));
+  for (const m of raw.toUpperCase().matchAll(MBI)) add('medical_id', m[0].replace(/[ .-]/g, ''));
+  // A value with its label AFTER it: '000123456789 (account)'.
+  for (const m of folded.matchAll(/(?<!\d)(\d{6,17})\s*\(\s*(?:account|acct)\b[^)]{0,12}\)/gi)) add('bank_account', m[1]);
 
   for (const [kind, label] of Object.entries(L)) {
     const spec = VALUE[kind];
     for (const lm of raw.matchAll(label)) { // labels on the unfolded text: 'DOB' is all confusable letters
       const from = lm.index + lm[0].length;
-      const win = folded.slice(from, from + WINDOW);
-      // Use the label-free remainder of the window from the RAW text for alphanumeric kinds (letters matter).
-      const src = ['medical_id', 'passport', 'dl_id', 'diagnosis'].includes(kind) ? raw.slice(from, from + WINDOW) : win;
-      spec.re.lastIndex = 0;
+      // alphanumeric kinds read the raw window (letters matter); the rest read the folded one
+      const src = labelWindow(ALNUM_KINDS.has(kind) ? raw : folded, from, kind);
       for (const vm of src.matchAll(spec.re)) {
-        if (/ending|last\s*4|x{2,}|\*{2,}/i.test(src.slice(Math.max(0, vm.index - 12), vm.index))) continue;
-        if (!spec.ok(vm[0])) continue;
-        const key = kind === 'medical_id' || kind === 'passport' || kind === 'dl_id' || kind === 'diagnosis'
-          ? vm[0].toUpperCase().replace(/-/g, '') : onlyDigits(vm[0]);
+        if (!spec.ok(vm[0], lm[0])) continue;
+        const key = ALNUM_KINDS.has(kind) ? vm[0].toUpperCase().replace(/[- ]/g, '') : onlyDigits(vm[0]);
         if (kind === 'routing' && key.length !== 9) continue;
         if (kind === 'dl_id' && /^\d{1,2}\/\d/.test(vm[0])) continue; // a date after "DL ... DOB"
-        add(kind === 'routing' ? 'routing' : kind, key);
+        if (kind === 'diagnosis' && !/\d/.test(key)) continue;
+        add(kind, key || vm[0]);
       }
     }
   }
@@ -196,15 +257,31 @@ export function findPrivateValues(text) {
 
 // ── D10: person-shaped street lines ─────────────────────────────────────────────────────────────────
 const SUFFIXES = ['st', 'street', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulevard', 'ln', 'lane', 'way', 'dr', 'drive',
-  'ct', 'court', 'pl', 'place', 'pkwy', 'parkway', 'hwy', 'highway', 'ter', 'terrace', 'cir', 'circle', 'trl', 'trail', 'sq', 'loop'];
-const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}[A-Za-z]?\\s+(?:[A-Za-z0-9.'-]+\\s+){0,4}(?:${SUFFIXES.join('|')})\\b`, 'i');
-const HEADER_LINES = 2;
+  'ct', 'court', 'pl', 'place', 'pkwy', 'parkway', 'hwy', 'highway', 'ter', 'terrace', 'cir', 'circle', 'trl', 'trail', 'sq',
+  'square', 'loop', 'crescent', 'cres', 'row', 'pike', 'alley', 'plaza', 'expy', 'fwy', 'cove', 'ridge', 'hts', 'heights'];
+// house number (optionally '-12' or '-B'), 1-6 name words, a suffix — not followed by a price ('EGGS 12 CT  4.99').
+const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'-]+\\s+){1,6}(?:${SUFFIXES.join('|')})\\b(?!\\s*\\$?\\d+\\.\\d{2})|(?<![0-9A-Za-z])\\d{1,6}\\s+(?:broadway|bowery)\\b`, 'i');
+const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])|#\s?\d+|www\.|\.com\b|(?<![a-z])(?:tel|phone)(?![a-z])/i;
+// a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
+const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
 
-/** Is there a person-shaped street line below the business header (first two non-empty lines)? */
+/**
+ * Is there a person-shaped street line in the text? Lines split on line breaks, page breaks and column gaps (2+
+ * spaces / tabs). A street line is the business's own (not a residual) only when the line just above it (or the
+ * line itself, or — in the first three lines — anything above it) shows business evidence and no person label.
+ */
 export function hasPersonStreetLine(text) {
-  const lines = foldConfusions(text).split('\n') // OCR-garbled house numbers ('4B32') too
-.filter((l) => l.trim().length);
-  return lines.slice(HEADER_LINES).some((l) => STREETLINE.test(l.replace(ANY_MASK, ' ')));
+  const t = normalise(text).replace(ANY_MASK, ' ');
+  const lines = t.split(/\n|\f| {2,}/).map((l) => l.trim()).filter(Boolean);
+  const foldedLines = lines.map((l) => foldConfusions(l));
+  for (let k = 0; k < lines.length; k++) {
+    if (!STREETLINE.test(lines[k]) && !STREETLINE.test(foldedLines[k])) continue;
+    const above = lines.slice(Math.max(0, k - 2), k);
+    if (above.some((l) => PERSON.test(l)) || PERSON.test(lines[k])) return true;
+    const ctx = k < 3 ? lines.slice(0, k + 1) : [lines[k - 1], lines[k]];
+    if (!ctx.some((l) => BUSINESS.test(l))) return true;
+  }
+  return false;
 }
 
 // ── default tesseract (re-reads the ORIGINAL bytes, locally, network denied) ────────────────────────
@@ -228,6 +305,7 @@ export async function tesseractRead(buffer, { kind = 'image', bin = 'tesseract',
     fs.writeFileSync(pdfPath, buffer, { mode: 0o600 });
     await run('sandbox-exec', ['-p', DENY_NET, pdftoppm, '-r', '300', '-png', pdfPath, path.join(dir, 'p')], { timeout });
     const pages = fs.readdirSync(dir).filter((f) => f.endsWith('.png')).sort();
+    if (!pages.length) throw new Error('no pages rendered');
     const texts = [];
     for (const p of pages) {
       texts.push((await run('sandbox-exec', ['-p', DENY_NET, bin, path.join(dir, p), 'stdout', '--psm', '6'], { timeout })).toString('utf8'));
@@ -243,37 +321,48 @@ export async function tesseractRead(buffer, { kind = 'image', bin = 'tesseract',
  *   deps?:{tesseract?:(buf:Buffer, o:{kind:string})=>Promise<string>}}} a
  * @returns {Promise<{ok:boolean, residual:{kind:string, surface:string}[]}>}
  */
-export async function verifyLocal({ buffer, redactedText, kind = 'pdf', streetLineCheck = true, deps = {} } = {}) {
+export async function verifyLocal(args = {}) {
+  try {
+    return await verifyInner(args);
+  } catch {
+    return { ok: false, residual: [{ kind: 'unknown', surface: 'verifier_unavailable' }] };
+  }
+}
+
+async function verifyInner({ buffer, redactedText, kind = 'pdf', streetLineCheck = true, deps = {} }) {
   const residual = [];
   const push = (k, surface) => { if (!residual.some((r) => r.kind === k && r.surface === surface)) residual.push({ kind: k, surface }); };
   const text = String(redactedText ?? '');
   const unmasked = text.replace(ANY_MASK, (m) => ' '.repeat(m.length));
 
   // 1. anything private left in the redacted text itself
-  for (const v of findPrivateValues(unmasked)) push(v.kind === 'routing' ? 'routing' : v.kind, 'redacted_text');
+  for (const v of findPrivateValues(unmasked)) push(v.kind, 'redacted_text');
 
   // 2. D10: a person's street line in cloud-bound text
   if (streetLineCheck && hasPersonStreetLine(text)) push('address', 'street_line');
 
-  // 3. cross-OCR: tesseract re-reads the original; each value it finds must be gone AND masked
+  // 3. cross-OCR: tesseract re-reads the original; each value it finds must be gone AND masked. An empty re-read
+  //    (no pages, blank output) proves nothing: fail closed.
   let original;
   try {
     const read = deps.tesseract ?? ((b, o) => tesseractRead(b, o));
     original = await read(buffer, { kind });
-    if (typeof original !== 'string') throw new Error('no text');
+    if (typeof original !== 'string' || !original.replace(/\s/g, '').length) throw new Error('no text');
   } catch {
     push('unknown', 'verifier_unavailable');
     return { ok: false, residual };
   }
   // Compare per digit RUN, never against all digits joined: a joined string matches short values by coincidence.
   const redactedRuns = [...foldConfusions(unmasked).matchAll(/\d(?:[ ,./-]{0,2}\d)*/g)].map((m) => onlyDigits(m[0]));
+  const runSet = new Set(redactedRuns);
+  const runsJoined = `|${redactedRuns.join('|')}|`;
   const redactedAlnum = normalise(unmasked).toUpperCase().replace(/[^0-9A-Z]/g, '');
   const values = findPrivateValues(original);
   const byKind = {};
   for (const v of values) (byKind[v.kind] ??= []).push(v);
   for (const [k, vs] of Object.entries(byKind)) {
     for (const v of vs) {
-      const hit = /^\d+$/.test(v.value) ? redactedRuns.some((r) => r.includes(v.value)) : redactedAlnum.includes(v.value);
+      const hit = /^\d+$/.test(v.value) ? (runSet.has(v.value) || runsJoined.includes(v.value)) : redactedAlnum.includes(v.value);
       if (v.value.length >= 4 && hit) push(k, 'cross_ocr');
     }
     const maskRe = MASK_TOKENS[k];
@@ -281,15 +370,14 @@ export async function verifyLocal({ buffer, redactedText, kind = 'pdf', streetLi
     if (k === 'ssn' || k === 'card') {
       // each value needs a mask of its kind showing the same last 4
       for (const v of vs) if (!masks.some((m) => m[1] === v.value.slice(-4))) push(k, 'cross_ocr');
-    } else if (masks.length === 0) {
-      push(k, 'cross_ocr');
+    } else if (masks.length < vs.length) {
+      push(k, 'cross_ocr'); // every value needs its own mask
     }
   }
   // An SSN/TIN label the re-read sees, with no SSN mask anywhere in the redacted text and no value found:
   if (/(?<![A-Za-z])(?:ssn|social\s+security)(?![a-z])/i.test(original) && !byKind.ssn
-      && /\d{4}/.test(original.slice(original.search(/ssn|social\s+security/i))) && !MASK_TOKENS.ssn.test(text)) {
+      && /\d{4}/.test(original.slice(original.search(/ssn|social\s+security/i))) && !HAS_SSN_MASK.test(text)) {
     push('ssn', 'cross_ocr');
   }
-  MASK_TOKENS.ssn.lastIndex = 0;
   return { ok: residual.length === 0, residual };
 }
