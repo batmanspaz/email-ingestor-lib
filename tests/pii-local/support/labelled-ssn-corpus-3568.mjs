@@ -210,3 +210,60 @@ export function comboClean() {
   for (const l of COMBO_LABELS) for (const d of COMBO_DECORATIONS) for (const v of COMBO_CLEAN_VALUES) out.push(d(l, v));
   return out;
 }
+
+// ── lib#129 Tier 2 round 2 (2026-12-03) ─────────────────────────────────────────────────────────────────────────────
+// F1 (regression, fails open): a line break between the label's words ('Social\nSecurity').
+export const L129R2_F1_LABEL_LINE_BREAK = Object.freeze([
+  'Social\nSecurity 123456789', 'Social\nSecurity 123-45-678X', 'Social\nSecurity: 12345XXXX',
+  'Social\r\nSecurity Number: 123-45-678X', 'Your Social\nSecurity number is 123-45-67XX', 'SS\n# 123 45 6789',
+]);
+// F2: a date (and an hour) before the value, then , : ; or a short word.
+export const L129R2_F2_DATE_THEN_PUNCT = Object.freeze([
+  'SSN 12/03/2026, 123-45-678X', 'SSN verified 12/03/2026: 123-45-678X', 'SSN (12/03/2026): 12345678X',
+  'SSN as of 12/03/2026 is 123-45-678X', 'SSN updated 12/03/2026 9:41 123-45-678X', 'SSN 12/03/2026 09:41 123-45-678X',
+  'SSN 12/03/2026; 123-45-678X',
+]);
+// F3 (clean): a 2-7 EIN after a taxpayer-id label.
+export const L129R2_F3_TAXPAYER_ID_EIN_CLEAN = Object.freeze([
+  'Taxpayer Identification Number: 98-7654321', "Payer's Taxpayer ID Number 12-3456789", 'Taxpayer ID Number: 98-7654321',
+]);
+// F4 (clean): a star / bullet MASK run is never trimmed as emphasis; a bold date never becomes 9 digits.
+export const L129R2_F4_MASK_AND_BOLD_DATE_CLEAN = Object.freeze([
+  'SSN: ***-**-6789\n123 Main St', 'SSN: ***-**-6789 1', 'SSN ***-**-6789 (2 dependents)', 'SSN: *****6789\n123 Main',
+  '| SSN | ***-**-6789 | 30 |', 'Employee SSN ***-**-6789\n401 K contribution', 'SSN: •••-••-6789 12', 'SSN: **12/03/2026**',
+  'SSN updated: **12/03/2026**', 'SSN verified *12/03/2026*', '**SSN:** **12/03/2026**',
+]);
+
+// Round 2 generator extensions.
+export const R2_LINE_BREAK_LABELS = Object.freeze([
+  'Social\nSecurity', 'Social\r\nSecurity', 'Social\nSecurity Number', 'Social Security\nNumber', 'Social\r\nSecurity No.',
+  'SS\n#', 'Soc.\nSec. No.', 'Soc Sec\n#', 'Taxpayer\nID Number',
+]);
+export const R2_DATE_PREFIXES = Object.freeze(['', 'as of ', 'verified ', 'updated ']);
+export const R2_DATES = Object.freeze(['12/03/2026', '3/4/26', '03-15-2021', '2021-03-15', '1.2.2003']);
+export const R2_TIMES = Object.freeze(['', ' 9:41', ' 09:41']);
+export const R2_DATE_VALUE_SEPS = Object.freeze([' ', ', ', ': ', '; ', ' is ']);
+export const R2_MASKED_THEN_NUMBER = Object.freeze([
+  '***-**-6789\n123 Main St', '***-**-6789 1', '***-**-6789 (2 dependents)', '*****6789\n123 Main', '•••-••-6789 12',
+  '***-**-6789 | 30 |', '***-**-6789\n401 K contribution', 'XXX-XX-6789 12', '*** ** 6789 12345',
+]);
+export const R2_BOLD_DATES = Object.freeze(['**12/03/2026**', '*12/03/2026*', '**12/03/2026 9:41**', 'updated: **12/03/2026**', '***2026-12-03***']);
+export const R2_EIN_LABELS = Object.freeze(['TIN', "PAYER'S TIN", 'Taxpayer Identification Number', 'Taxpayer ID Number', "Payer's Taxpayer ID Number"]);
+export const R2_EINS = Object.freeze(['98-7654321', '12-3456789']);
+
+/** Round 2 leak combinations. */
+export function comboLeaksR2() {
+  const out = [];
+  for (const l of R2_LINE_BREAK_LABELS) for (const d of COMBO_DECORATIONS) for (const m of COMBO_MASKS) out.push(d(l, m.join('-')), d(l, m.join('')));
+  for (const l of COMBO_LABELS) for (const p of R2_DATE_PREFIXES) for (const dt of R2_DATES) for (const tm of R2_TIMES) {
+    for (const s of R2_DATE_VALUE_SEPS) for (const m of COMBO_MASKS) out.push(`${l} ${p}${dt}${tm}${s}${m.join('-')}`);
+  }
+  return out;
+}
+/** Round 2 clean combinations. */
+export function comboCleanR2() {
+  const out = [];
+  for (const l of COMBO_LABELS) for (const d of COMBO_DECORATIONS) for (const v of [...R2_MASKED_THEN_NUMBER, ...R2_BOLD_DATES]) out.push(d(l, v));
+  for (const l of R2_EIN_LABELS) for (const d of COMBO_DECORATIONS) for (const e of R2_EINS) out.push(d(l, e));
+  return out;
+}
