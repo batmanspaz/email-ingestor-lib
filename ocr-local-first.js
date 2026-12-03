@@ -255,8 +255,19 @@ export function createLocalPipeline({ localOcr, rules, model, verify, limits = {
 export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText, env = process.env } = {}) {
   const mode = piiLocalOcrMode(env);
   if (mode === 'off') return { ocrImagePdf, ocrImage };
+  // Results follow contracts/extraction-result.v1.schema.json (#2945 L4b.5): a held entry carries the marker
+  // {mode:'enforce', outcome:'held'} and never text; a routed success carries {mode:'enforce', outcome, verified:true}.
   const heldOut = (reason) => ({
     ok: false, failureReason: 'pii_held', heldReason: PIPELINE_HELD_REASONS.includes(reason) ? reason : 'verify_residual', rawText: null, structured: null,
+    pii: { mode: 'enforce', outcome: 'held' },
+  });
+  const verifiedMarker = (counts) => ({
+    mode: 'enforce', outcome: Object.values(counts ?? {}).some((n) => Number(n) > 0) ? 'redacted' : 'clean', verified: true,
+  });
+  // A local_only document never reaches the cloud: a full v1 success with zero usage and cost.
+  const LOCAL_ONLY_V1 = Object.freeze({
+    parsed: null, usage: Object.freeze({ input_tokens: 0, output_tokens: 0 }), cost: 0,
+    ocrPartial: false, ocrPagesStart: 1, ocrPagesExtracted: null, ocrPagesTotal: null, ocrTruncated: false,
   });
 
   async function enforce(buffer, kind) {
@@ -269,11 +280,17 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
     if (r.route !== undefined && r.route !== route) return heldOut('verify_residual');
     const facts = pageFacts(r, Array.isArray(r.pages) ? r.pages.length : 1);
     if (route === 'local_only') {
-      return { ok: true, route, rawText: r.text, structured: null, docClass: r.docClass, counts: r.counts, ...facts };
+      return {
+        ok: true, route, rawText: r.text, structured: null, ...LOCAL_ONLY_V1, usage: { ...LOCAL_ONLY_V1.usage },
+        docClass: r.docClass, counts: r.counts, ...facts, pii: verifiedMarker(r.counts),
+      };
     }
     try {
       const out = await cloudText({ text: r.text, docClass: r.docClass });
-      return { ...out, route, docClass: r.docClass, counts: r.counts, ...facts };
+      if (!out || typeof out !== 'object' || (out.ok !== true && typeof out.failureReason !== 'string')) throw new Error('no result');
+      // a failure from the cloud call (cost cap, API error) is passed on as it is: retryable, nothing marked verified
+      if (out.ok !== true) return { ...out, ok: false, route };
+      return { ...out, route, docClass: r.docClass, counts: r.counts, ...facts, pii: verifiedMarker(r.counts) };
     } catch {
       return { ok: false, failureReason: 'cloud_text_failed', route, rawText: null, structured: null };
     }

@@ -1,4 +1,4 @@
-// #2945 L4b item 5 RED (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b.5; canonical plan §3
+// #2945 L4b item 5 (RED first at d47dd9d, now GREEN) (plan ~/claude/shared/plans/2026-12-02-2945-L4-wiring-PLAN.md §3 L4b.5; canonical plan §3
 // "Order: the envelope schema has to accept the pii marker and HELD entries before any producer emits them").
 //
 // The lib's own contract (contracts/extraction-result.v1.schema.json, the shape ocr.js / ocrLocalFirst return) accepts:
@@ -137,6 +137,11 @@ describe('L4b.5 ocrLocalFirst enforce results validate and carry the marker', ()
     const r = await run(local('invoice'), vi.fn(async () => ({ ok: false, failureReason: 'cost_cap' })));
     expect(validate(r), why()).toBe(true);
     expect(r.failureReason).toBe('cost_cap');
+  });
+  it('cloudText returning nothing -> valid cloud_text_failed', async () => {
+    const r = await run(local('receipt'), vi.fn(async () => undefined));
+    expect(validate(r), why()).toBe(true);
+    expect(r.failureReason).toBe('cloud_text_failed');
   });
   it('cloudText throwing -> valid cloud_text_failed', async () => {
     const r = await run(local('receipt'), vi.fn(async () => { throw new Error('down'); }));
