@@ -34,7 +34,10 @@ const UNAVAILABLE = { ok: false, reason: 'net_check_unavailable', count: null };
 const T = Date.now() - 600_000; // window long over: no settle wait unless a test wants one
 const rec = (pid, spawnedAt = T, exitedAt = T + 60_000) => ({ pid, spawnedAt, exitedAt });
 const pad = (n) => String(n).padStart(2, '0');
-const logTime = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const logTime = (ms) => { // r1.4: explicit UTC offset
+  const d = new Date(ms); const off = -d.getTimezoneOffset(); const a = Math.abs(off);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${off >= 0 ? '+' : '-'}${pad(Math.floor(a / 60))}${pad(a % 60)}`;
+};
 const argvOf = (logShow, k = 0) => logShow.mock.calls[k][0];
 
 describe('v2 checkSandboxViolations({records}): counting (carried over from #126)', () => {
@@ -149,8 +152,8 @@ describe('v2 window rules: every record exited, read from min(spawnedAt) - 1 s, 
 describe('v2 sandbox profile denies process-fork (no descendant escapes the pid scope)', () => {
   it('sandboxProfile and the spawned argv carry (deny process-fork) beside (deny network*)', async () => {
     const { sandboxProfile, llamaServerArgv } = await model();
-    expect(sandboxProfile(8089)).toContain('(deny process-fork)');
-    expect(sandboxProfile(8089)).toContain('(deny network*)');
+    expect(sandboxProfile(8089, '/opt/homebrew/bin/llama-server')).toContain('(deny process-fork)');
+    expect(sandboxProfile(8089, '/opt/homebrew/bin/llama-server')).toContain('(deny network*)');
     const argv = llamaServerArgv({ binary: '/opt/homebrew/bin/llama-server', modelPath: '/m/x.gguf', port: 8089 });
     expect(argv[2]).toContain('(deny process-fork)');
   });
@@ -304,10 +307,10 @@ describe('v2 manager: one record per server; the caller scans explicit records',
     expect(logShow).not.toHaveBeenCalled();
     cleanup();
   });
-  it('before any scan net_attempts is null and the status is unchanged', async () => {
+  it('before any scan net_attempts is null; a running server is unscanned, so degraded (r1.2)', async () => {
     const { mgr, cleanup } = await manager([fakeChild(4242)]);
     await mgr.start();
-    expect(mgr.health()).toMatchObject({ status: 'ok', net_attempts: null });
+    expect(mgr.health()).toMatchObject({ status: 'degraded', net_attempts: null });
     await mgr.stop();
     cleanup();
   });
