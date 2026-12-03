@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { load } from './support/load.mjs';
 
 const model = () => load('pii-local-model.js');
-const SECRET = 'SYNTHETIC-SECRET-192.0.2.7-XXX';
+const SECRET = 'synthetic deny text 192.0.2.7';
 const line = (eventMessage, over = {}) => JSON.stringify({
   timezoneName: '', messageType: 'Error', eventType: 'logEvent', subsystem: 'com.apple.sandbox.reporting', category: 'violation',
   processImagePath: '/kernel', senderImagePath: '/System/Library/Extensions/Sandbox.kext/Contents/MacOS/Sandbox',
