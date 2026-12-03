@@ -227,9 +227,29 @@ const LABELLED = [
 const ADDRESS_LABEL = /(?<![A-Za-z])(?:ship(?:ping)?[ \t]*to|bill(?:ing)?[ \t]*to|sold[ \t]*to|deliver(?:ed|y)?[ \t]*to|(?:patient|home|mailing|billing|shipping|residential|residence|member|customer|street|insured'?s?)[ \t]+address)(?![a-z])[ \t]*:?/gi;
 
 // ── 3. detection ────────────────────────────────────────────────────────────────────────────────────
-function overlaps(claimed, a, b) {
-  for (const [x, y] of claimed) if (a < y && x < b) return true;
-  return false;
+// Claimed ranges never overlap each other, so kept sorted by start they are also sorted by end: a new [a, b) overlaps
+// one iff its sorted neighbour before it ends after a, or the one after it starts before b. Binary search, so a long
+// document with thousands of findings stays linear-ish (the old scan over every claim was quadratic, #3544).
+function createClaims() {
+  const starts = [];
+  const ends = [];
+  const lowerBound = (a) => {
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (starts[mid] < a) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  return {
+    overlaps(a, b) {
+      const i = lowerBound(a);
+      return (i > 0 && ends[i - 1] > a) || (i < starts.length && starts[i] < b);
+    },
+    add(a, b) {
+      const i = lowerBound(a);
+      starts.splice(i, 0, a);
+      ends.splice(i, 0, b);
+    },
+  };
 }
 
 // Between a label and its value only punctuation, whitespace and filler words may appear ("No.", "number", "is").
@@ -267,12 +287,12 @@ export function detectPii(text, opts = {}) {
   const src = String(text ?? '');
   const window = Number.isFinite(opts.labelWindow) ? opts.labelWindow : DEFAULT_LABEL_WINDOW;
   const { s, from, to } = foldText(src);
-  const claimed = [];
+  const claimed = createClaims();
   const out = [];
   const claim = (kind, a, b) => {
     [a, b] = trimRange(s, a, b);
-    if (b <= a || overlaps(claimed, a, b)) return false;
-    claimed.push([a, b]);
+    if (b <= a || claimed.overlaps(a, b)) return false;
+    claimed.add(a, b);
     out.push({ kind, a, b });
     return true;
   };
@@ -289,6 +309,9 @@ export function detectPii(text, opts = {}) {
     if (/^[\/.]\d/.test(s.slice(v.end, v.end + 2))) text = text.replace(/[ \t]+\d+$/, '');
     const cands = [text];
     for (const m of text.matchAll(/[ \t]+/g)) cands.push(text.slice(0, m.index));
+    // A value glued by a dash to a whole 3-2-4 SSN ('021000021-987-65-4321'): the part before it is a candidate too,
+    // or the routing/account number is left visible while the SSN after it is masked (#3544 idempotence).
+    for (const m of text.matchAll(/[ \t]*-[ \t]*(?=\d{3}[ \t]*-[ \t]*\d{2}[ \t]*-[ \t]*\d{4}(?![0-9]))/g)) if (m.index > 0) cands.push(text.slice(0, m.index));
     cands.sort((x, y) => y.length - x.length);
     if (spec.prefer9) {
       const nine = cands.find((c) => c.replace(/\D/g, '').length === 9 && spec.accept(c));
@@ -303,6 +326,14 @@ export function detectPii(text, opts = {}) {
     if (!v) return false;
     const r = acceptValue(spec, v);
     return r ? claim(r.kind, v.start, r.end) : false;
+  };
+  // A whole table cell is one value of the column's kind (SSN columns: exactly 9 digits, never a longer join).
+  const cellFits = (spec, cell) => {
+    const v = valueAfter(s, cell.a, 0, spec.value);
+    if (!v || v.end !== cell.a + cell.len) return false;
+    const r = acceptValue(spec, v);
+    if (!r || r.end !== v.end) return false;
+    return !spec.prefer9 || v.text.replace(/\D/g, '').length === 9;
   };
   const runLabelled = (spec) => {
     for (const lm of s.matchAll(spec.label)) tryValue(spec, lm.index + lm[0].length, window);
@@ -351,6 +382,9 @@ export function detectPii(text, opts = {}) {
             // Only the first data row may pair by column; later rows must have exactly one cell per label, or the
             // table has ended ('Order #  2468135790   Phone ...' under it is not a table row).
             if (dataRows > 0 && cells.length !== labels.length) break;
+            // ...and every cell must have its column's shape (a 9-digit SSN under SSN, a date under DOB, ...): a
+            // phone + date row under 'SSN   DOB' has the right cell count but is not a table row (#3544).
+            if (dataRows > 0 && !labels.every((l, k) => cellFits(l.spec, cells[k]))) break;
             dataRows += 1;
             const toks = [...rowText.matchAll(/\S+/g)].map((m) => ({ a: rs + m.index, col: m.index, len: m[0].length }));
             labels.forEach((l, k) => {
@@ -424,7 +458,9 @@ export function detectPii(text, opts = {}) {
   for (const spec of LABELLED.slice(1)) runLabelled(spec);
 
   // 3e. Formatted SSN/ITIN without a label: 3-2-4 joined by dashes (a dash may wrap to the next line).
-  const SSN_FMT = /(?<![0-9])\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]|-\d)/g;
+  // Not followed by '-<digit>' (the start of a longer dashed number), UNLESS what follows is itself a whole 3-2-4 SSN:
+  // 'SSN-dash-SSN' must mask both, or the first one is left visible and a second pass finds it (#3544).
+  const SSN_FMT = /(?<![0-9])\d{3}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{2}[ \t]*-[ \t]*(?:\n[ \t]*)?\d{4}(?![0-9]|-(?!\d{3}-\d{2}-\d{4}(?![0-9]))\d)/g;
   for (const m of s.matchAll(SSN_FMT)) {
     const d = m[0].replace(/\D/g, '');
     claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
@@ -480,8 +516,13 @@ export function emptyCounts() {
 export function maskText(text, opts) {
   const src = String(text ?? '');
   const findings = detectPii(src, opts);
-  let out = src;
-  for (const f of [...findings].sort((a, b) => b.start - a.start)) out = out.slice(0, f.start) + f.mask + out.slice(f.end);
+  // One pass left to right (findings never overlap and are sorted by start); re-slicing the whole string once per
+  // finding was quadratic on long documents (#3544).
+  const parts = [];
+  let at = 0;
+  for (const f of findings) { parts.push(src.slice(at, f.start), f.mask); at = f.end; }
+  parts.push(src.slice(at));
+  const out = parts.join('');
   const counts = emptyCounts();
   for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
   return { text: out, findings, counts };
