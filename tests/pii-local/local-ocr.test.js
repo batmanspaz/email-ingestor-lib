@@ -10,8 +10,11 @@ import { load, source } from './support/load.mjs';
 
 const mod = () => load('local-ocr.js');
 
+// lib#118 r1: the CLI reports its version; the wrapper holds output from any other build (a stale binary)
+const CLI_VERSION = '2945.3552.2';
 const GOOD = {
   engine: 'vision',
+  version: CLI_VERSION,
   pages: [{
     page: 1, width: 1000, height: 1400,
     lines: [
@@ -44,7 +47,7 @@ describe('R1.1 happy path: lines + boxes, schema-valid, OS build recorded', () =
   });
   it('multi-page PDFs come back page by page, text joined with a form feed between pages', async () => {
     const { runLocalOcr } = await mod();
-    const two = { engine: 'vision', pages: [GOOD.pages[0], { ...GOOD.pages[0], page: 2 }] };
+    const two = { engine: 'vision', version: CLI_VERSION, pages: [GOOD.pages[0], { ...GOOD.pages[0], page: 2 }] };
     const r = await runLocalOcr(Buffer.from('%PDF-1.4 synthetic'), { kind: 'pdf', deps: deps({ execFile: fakeExec({ code: 0, stdout: JSON.stringify(two), stderr: '' }) }) });
     expect(r.pages.map((p) => p.page)).toEqual([1, 2]);
     expect(r.text.split('\f')).toHaveLength(2);

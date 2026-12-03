@@ -5,8 +5,9 @@
 //   {"engine":"vision","pages":[{"page":1,"width":W,"height":H,"lines":[{"text":..,"confidence":..,"box":{x,y,w,h}}]}]}
 // Boxes are normalised (0-1), origin top-left. Exit 0 on success; non-zero on any failure, with a generic message on
 // stderr that never quotes the document. Content exit codes (not engine faults): 7 password-protected PDF, 8 text
-// running sideways that no quarter turn reads upright. Pages with no text are returned empty with
-// "blank": true only when the page image is near-uniform; the wrapper skips those and holds any other empty page. No networking code; local-ocr.js also runs it under a deny-network sandbox.
+// running sideways that no quarter turn reads upright. Pages with no text are returned empty; the
+// wrapper skips them and reports skipped_pages / content_partial (Paul 2026-12-02: no blank-image checks).
+// No networking code; local-ocr.js also runs it under a deny-network sandbox.
 //
 // Build: bash local-ocr/build.sh   (swiftc -O; output local-ocr/bin/intake-vision-ocr, gitignored)
 import Foundation
@@ -16,8 +17,10 @@ import ImageIO
 import PDFKit
 
 struct Line: Encodable { let text: String; let confidence: Double; let box: [String: Double] }
-struct Page: Encodable { let page: Int; let width: Double; let height: Double; let blank: Bool; let lines: [Line] }
-struct Output: Encodable { let engine = "vision"; let pages: [Page] }
+struct Page: Encodable { let page: Int; let width: Double; let height: Double; let lines: [Line] }
+/// Bump with every behaviour change; local-ocr.js holds output from any other version (a stale, unrebuilt binary).
+let cliVersion = "2945.3552.2"
+struct Output: Encodable { let engine = "vision"; let version = cliVersion; let pages: [Page] }
 
 func fail(_ code: Int32, _ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -59,27 +62,10 @@ func observe(_ image: CGImage, _ orientation: CGImagePropertyOrientation) -> Rea
     return Reading(lines: lines, w: pw, h: ph, upright: words == 0 ? 0 : Double(upright) / Double(words), words: words)
 }
 
-/// Near-uniform page: no more than a sliver of pixels differ visibly from the page's median tone. Faint ink that Vision
-/// cannot read still counts as content, so such a page is never treated as a blank duplex back.
-func isNearUniform(_ image: CGImage) -> Bool {
-    let w = 400, h = max(1, Int(Double(image.height) / Double(max(image.width, 1)) * 400))
-    var px = [UInt8](repeating: 255, count: w * h)
-    guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-    ctx.interpolationQuality = .medium
-    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-    var hist = [Int](repeating: 0, count: 256)
-    for v in px { hist[Int(v)] += 1 }
-    var acc = 0, median = 255
-    for (v, n) in hist.enumerated() { acc += n; if acc * 2 >= px.count { median = v; break } }
-    let off = px.reduce(0) { $0 + (abs(Int($1) - median) > 3 ? 1 : 0) }
-    return Double(off) / Double(px.count) < 0.0005
-}
-
 /// Recognise a page in the orientation whose text reads upright. The given orientation (EXIF, or .up) is tried first;
 /// when most of its text does not read upright — sideways, or upside down — every other quarter turn is tried and the
 /// first that reads upright wins. When none does the page is refused (exit 8): reversed or interleaved lines would put
-/// values before their labels. A page with no words keeps the first reading and says whether it is truly blank.
+/// values before their labels. A page with no words keeps the first reading (the wrapper skips empty pages).
 func recognise(_ image: CGImage, page: Int, orientation: CGImagePropertyOrientation = .up) -> Page {
     let first = observe(image, orientation)
     var chosen = first
@@ -90,8 +76,7 @@ func recognise(_ image: CGImage, page: Int, orientation: CGImagePropertyOrientat
         guard let f = found else { fail(8, "text does not read upright in any orientation") }
         chosen = f
     }
-    let hasText = chosen.lines.contains { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-    return Page(page: page, width: chosen.w, height: chosen.h, blank: !hasText && isNearUniform(image), lines: rows(chosen.lines))
+    return Page(page: page, width: chosen.w, height: chosen.h, lines: rows(chosen.lines))
 }
 
 /// Reading order, and ROWS. Vision returns each column cell as its own observation ('Account number' and its value far
@@ -193,7 +178,7 @@ if data.isEmpty { fail(2, "no input") }
 var pages: [Page] = []
 if kind == "pdf" {
     guard let doc = PDFDocument(data: data) else { fail(3, "not a readable PDF") }
-    // An encrypted PDF opens "successfully" but renders blank: refuse it (owner-only passwords leave it unlocked).
+    // An encrypted PDF opens "successfully" but renders as an empty page, so refuse it (owner-only passwords leave it unlocked).
     if doc.isLocked && !doc.unlock(withPassword: "") { fail(7, "PDF is password-protected") }
     if doc.pageCount < 1 || doc.pageCount > maxPages { fail(3, "page count out of range") }
     for i in 0..<doc.pageCount {

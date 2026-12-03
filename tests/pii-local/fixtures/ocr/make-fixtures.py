@@ -93,8 +93,3 @@ for i, (lab, val) in enumerate([('Account number', '4455667788'), ('Date of birt
 lv.save(os.path.join(HERE, 'label-value.jpg'), quality=90)
 for name, t in [('label-value-90.jpg', Image.Transpose.ROTATE_90), ('label-value-270.jpg', Image.Transpose.ROTATE_270), ('label-value-180.jpg', Image.Transpose.ROTATE_180)]:
     lv.transpose(t).save(os.path.join(HERE, name), quality=90)
-
-# a two-page scan whose second page carries content in very faint grey (Vision may read nothing): never a silent drop
-bb = io.BytesIO(); c = canvas.Canvas(bb, pagesize=letter); letter_body(c); c.showPage()
-c.setFillGray(0.975); c.setFont('Helvetica', 12); c.drawString(72, H - 100, 'SSN 987-65-4321  Pat Example'); c.showPage(); c.save()
-write('faint-second-page.pdf', bb.getvalue())

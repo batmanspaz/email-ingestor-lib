@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runLocalOcr, localOcrHealth, resetLocalOcrStats } from '../../local-ocr.js';
+import { runLocalOcr, localOcrHealth, resetLocalOcrStats, CLI_VERSION } from '../../local-ocr.js';
 import { assertLocalOnlyDir } from '../../local-paths.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -54,14 +54,14 @@ describe('r2: content problems are not engine failures', () => {
   it('a document whose every page is blank is held as blank_document; it does not count toward stale', async () => {
     resetLocalOcrStats();
     // #3552: an empty page counts as blank only when the CLI measured it near-uniform (blank: true)
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, blank: true, lines: [] }, { page: 2, blank: true, lines: [{ text: '  ' }] }] });
+    const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, blank: true, lines: [] }, { page: 2, blank: true, lines: [{ text: '  ' }] }] });
     expect(await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) })).toEqual({ ok: false, held: true, reason: 'vision_unavailable' });
     const h = localOcrHealth({ osBuild: 'b', benchmarkOsBuild: 'b', cliPath: exe });
     expect(h.last_failure).toBe('blank_document');
     expect(h.consecutive_failures).toBe(0);
   });
   it('one blank page among text pages is skipped, not held', async () => {
-    const out = JSON.stringify({ engine: 'vision', pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }, { page: 2, blank: true, lines: [] }] }); // #3552: blank flag
+    const out = JSON.stringify({ engine: 'vision', version: CLI_VERSION, pages: [{ page: 1, lines: [{ text: 'TOTAL 1.00' }] }, { page: 2, blank: true, lines: [] }] }); // #3552: blank flag
     const r = await runLocalOcr(Buffer.from('x'), { deps: fakeRun(0, out) });
     expect(r.ok).toBe(true);
     expect(r.pages.map((p) => p.page)).toEqual([1]);
