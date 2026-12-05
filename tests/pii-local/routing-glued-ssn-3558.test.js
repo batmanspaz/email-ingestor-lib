@@ -1,4 +1,4 @@
-// tasks.db #3558 (+ one #3566 false positive). SYNTHETIC values only.
+// tasks.db #3558. SYNTHETIC values only.
 //
 // #3558: a routing / account number glued by a dash to an SSN ('Routing 021000021-987-65-4321') was left in clear on
 // pass 1: the labelled rule read the whole dashed run as one value (too long, so no claim) and the SSN format rule then
@@ -7,11 +7,11 @@
 // characters no rule claimed, so the differential test below pins that every finding of lib main a92f5fa is kept
 // unchanged and the only new findings are that prefix.
 //
-// #3566 (one item): 'SSN 1-800-772-1213' (the SSA phone line after an SSN label) was masked as an SSN.
 import { describe, it, expect } from 'vitest';
 import { detectPii, maskText } from '../../pii-rules.js';
 import { detectPii as mainDetect } from './support/pii-rules-main-a92f5fa.mjs';
 import { generateCorpus } from './support/synthetic-docs.mjs';
+import { verifyRedactedText } from '../../pii-local-verify.js';
 
 const kinds = (t) => detectPii(t).map((f) => f.kind);
 const key = (f) => `${f.kind}@${f.start}-${f.end}`;
@@ -110,20 +110,22 @@ describe('#3558 differential: every lib main finding is kept; the only additions
   }, 120_000);
 });
 
-describe('#3566: an SSA / toll-free phone after an SSN label is not an SSN', () => {
-  it.each(['SSN 1-800-772-1213', 'SSN questions: 1-800-772-1213', 'SSN: 800-772-1213', 'Call SSA at 1-800-772-1213'])('%j has no findings', (t) => {
-    expect(detectPii(t)).toEqual([]);
-  });
+// #3566's SSA-phone item was taken OUT of this PR (lib#130 r1): a rules-only exemption left a dashed 3-3-4 value after an
+// SSN label in clear, and the verifier then held SSA letters main passed. It needs a paired rules + verifier change
+// after L5 shadow. These pins hold main's behaviour.
+describe('#130 r1 pins: a dashed 3-3-4 after an SSN label stays masked; SSA lines pass the verifier as on main', () => {
   it.each([
+    ['SSN 123-456-7890', 'SSN XXX-XX-7890'],
     ['SSN 123-45-6789', 'SSN XXX-XX-6789'],
-    ['SSN: 123456789', 'SSN: XXX-XX-6789'],
-    ['SSN 123 45 6789', 'SSN XXX-XX-6789'],
-    // not a phone shape: still masked (fail closed)
     ['SSN 123-456-789', 'SSN XXX-XX-6789'],
     ['SSN 1234567890', 'SSN XXX-XX-7890'],
-  ])('%j is still masked', (input, want) => {
+  ])('%j is masked', (input, want) => {
     expect(maskText(input).text).toBe(want);
   });
+  it.each(['Your account SSN 1-800-772-1213', 'my Social Security account. SSN: 1-800-772-1213', 'Social Security Number 800-772-1213 01/02/1980'])(
+    '%j: masked text passes the verifier', (input) => {
+      expect(verifyRedactedText(maskText(input).text).ok).toBe(true);
+    });
 });
 
 describe('#3558 3g stays linear', () => {
