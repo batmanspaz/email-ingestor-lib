@@ -125,3 +125,11 @@ describe('#3566: an SSA / toll-free phone after an SSN label is not an SSN', () 
     expect(maskText(input).text).toBe(want);
   });
 });
+
+describe('#3558 3g stays linear', () => {
+  it('many glued routing / account lines: 4x the input costs under 8x the time', async () => {
+    const { growth4x, LINEAR_4X_MAX } = await import('./support/scaling.mjs');
+    const line = 'Routing 021000021-987-65-4321 Account No: 1234-5678-9012-987-65-4321\n';
+    expect(growth4x(maskText, (n) => line.repeat(Math.ceil(n / line.length)), 73_000)).toBeLessThan(LINEAR_4X_MAX);
+  });
+});

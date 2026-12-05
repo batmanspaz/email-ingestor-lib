@@ -118,6 +118,8 @@ const isItin = (d) => {
 // that would glue the next line's numbers onto a value.
 const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?|[ \t]{1,3})?\d)*(?![0-9])/y;
 const EIN_SHAPE = /^\d{2}-\d{7}$/;
+// A dashed NANP phone ('800-772-1213', '1-800-772-1213'): 3-3-4 groups, which an SSN (3-2-4) never has.
+const PHONE_SHAPE = /^(?:1[ \t]*-[ \t]*)?\d{3}[ \t]*-[ \t]*\d{3}[ \t]*-[ \t]*\d{4}$/;
 const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
   `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'gi', // any case, dash or space
@@ -154,6 +156,7 @@ const LABELLED = [
     value: DIGIT_TOKEN,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
+      if (PHONE_SHAPE.test(v)) return null; // #3566: 'SSN questions? 1-800-772-1213' (3-3-4, never an SSN's 3-2-4)
       const d = v.replace(/\D/g, '');
       if (d.length < 9) return null; // "SSN ending in 6789", already-masked forms
       return d.length === 9 && isItin(d) ? 'itin' : 'ssn';
@@ -222,6 +225,9 @@ const LABELLED = [
     accept: () => 'diagnosis',
   },
 ];
+
+/** #3558: the labels whose value may be glued by a dash to an SSN (3g). */
+const GLUED_PREFIX_SPECS = LABELLED.filter((spec) => spec.name === 'routing' || spec.name === 'bank_account');
 
 // Address labels: a PERSON's street line follows (same line after a name, or on the next line).
 const ADDRESS_LABEL = /(?<![A-Za-z])(?:ship(?:ping)?[ \t]*to|bill(?:ing)?[ \t]*to|sold[ \t]*to|deliver(?:ed|y)?[ \t]*to|(?:patient|home|mailing|billing|shipping|residential|residence|member|customer|street|insured'?s?)[ \t]+address)(?![a-z])[ \t]*:?/gi;
@@ -472,6 +478,30 @@ export function detectPii(text, opts = {}) {
     const slice = s.slice(p, end);
     for (let m = re.exec(slice); m; m = re.exec(slice)) {
       if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
+    }
+  }
+
+  // 3g. #3558: a routing / account number glued by a dash to an SSN ('Routing 021000021-987-65-4321'). The labelled
+  // rule (3d) read the whole dashed run as ONE value, which is too long, so it claimed nothing; 3e then claimed only the
+  // 3-2-4 tail and the routing number stayed in clear until a second pass. This runs LAST and claims only characters no
+  // other rule claimed, so it never shrinks, splits or steals another rule's claim (the lib#120 split did: r2 a card,
+  // r3 a 3f address). The prefix must be the label's own value up to a dash right before an SSN / ITIN claim, and
+  // must pass that label's own accept() (routing: 9 digits; account: 6-17 digits).
+  {
+    const ssnStarts = new Set(out.filter((f) => f.kind === 'ssn' || f.kind === 'itin').map((f) => f.a));
+    if (ssnStarts.size) {
+      for (const spec of GLUED_PREFIX_SPECS) {
+        for (const lm of s.matchAll(spec.label)) {
+          const v = valueAfter(s, lm.index + lm[0].length, window, spec.value);
+          if (!v) continue;
+          for (const dm of v.text.matchAll(/[ \t]*-[ \t]*(?:\n[ \t]*)?/g)) { // DIGIT_TOKEN's dash joiner
+            if (!ssnStarts.has(v.start + dm.index + dm[0].length)) continue;
+            const kind = spec.accept(v.text.slice(0, dm.index));
+            if (kind) claim(kind, v.start, v.start + dm.index);
+            break;
+          }
+        }
+      }
     }
   }
 
