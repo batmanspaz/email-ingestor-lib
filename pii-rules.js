@@ -118,8 +118,6 @@ const isItin = (d) => {
 // that would glue the next line's numbers onto a value.
 const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?|[ \t]{1,3})?\d)*(?![0-9])/y;
 const EIN_SHAPE = /^\d{2}-\d{7}$/;
-// A dashed NANP phone ('800-772-1213', '1-800-772-1213'): 3-3-4 groups, which an SSN (3-2-4) never has.
-const PHONE_SHAPE = /^(?:1[ \t]*-[ \t]*)?\d{3}[ \t]*-[ \t]*\d{3}[ \t]*-[ \t]*\d{4}$/;
 const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
   `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'gi', // any case, dash or space
@@ -156,7 +154,6 @@ const LABELLED = [
     value: DIGIT_TOKEN,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
-      if (PHONE_SHAPE.test(v)) return null; // #3566: 'SSN questions? 1-800-772-1213' (3-3-4, never an SSN's 3-2-4)
       const d = v.replace(/\D/g, '');
       if (d.length < 9) return null; // "SSN ending in 6789", already-masked forms
       return d.length === 9 && isItin(d) ? 'itin' : 'ssn';
