@@ -25,17 +25,15 @@ describe('L3a follow-up 2 (WITHDRAWN in lib#120 r1): a non-table row under an SS
   });
 });
 
-// KNOWN GAP (tasks.db #3558): a routing/account number glued by a dash to an SSN ('Routing 021000021-987-65-4321')
-// is left in clear on pass 1 and masked on pass 2 — the same as base 86a7642. The #3544 dash-before-SSN split that
-// closed it was pulled from lib#120 after review round 3 (r2: it stole a card run; r3: it dropped a 3f address).
-// This filter only exempts exactly that shape (a bank/routing finding immediately followed by '-XXX-XX-'); remove it
-// with #3558.
-function knownGapRoutingDashSsn(text, f) {
-  return (f.kind === 'routing' || f.kind === 'bank_account') && /^[ \t]*-[ \t]*XXX-XX-\d{4}/.test(text.slice(f.end));
-}
+// tasks.db #3558 (closed): a routing/account number glued by a dash to an SSN ('Routing 021000021-987-65-4321') is
+// masked on pass 1 now, so the fuzz below has no known-gap filter any more.
 
 describe('L3a follow-up 3: masking is idempotent', () => {
-  it.todo('#3558 known gap: "Routing Number - 021000021-987-65-4321" masks the routing number on pass 1 (base leaves it for pass 2)');
+  it('#3558: "Routing Number - 021000021-987-65-4321" masks the routing number on pass 1', () => {
+    const once = maskText('Routing Number - 021000021-987-65-4321').text;
+    expect(once).toBe('Routing Number - [REDACTED-ROUTING]-XXX-XX-4321');
+    expect(maskText(once).findings).toEqual([]);
+  });
 
   it.each([
     '5555-5555-5555-4444 4111 1111 1111 1111\t',
@@ -65,7 +63,7 @@ describe('L3a follow-up 3: masking is idempotent', () => {
       const k = 2 + Math.floor(r() * 6);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
       const once = maskText(t).text;
-      if (maskText(once).findings.some((f) => !knownGapRoutingDashSsn(once, f))) fails += 1;
+      if (maskText(once).findings.length) fails += 1;
     }
     expect(fails).toBe(0);
   }, 120000);
