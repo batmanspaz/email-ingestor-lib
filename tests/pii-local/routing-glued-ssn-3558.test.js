@@ -1,0 +1,127 @@
+// tasks.db #3558 (+ one #3566 false positive). SYNTHETIC values only.
+//
+// #3558: a routing / account number glued by a dash to an SSN ('Routing 021000021-987-65-4321') was left in clear on
+// pass 1: the labelled rule read the whole dashed run as one value (too long, so no claim) and the SSN format rule then
+// claimed only the 3-2-4 tail. Pass 2 masked it. The #3544 split that closed this was pulled from lib#120 because it
+// SHRANK other rules' claims (r2 stole a card, r3 dropped a 3f address). The fix here runs LAST and only claims
+// characters no rule claimed, so the differential test below pins that every finding of lib main a92f5fa is kept
+// unchanged and the only new findings are that prefix.
+//
+// #3566 (one item): 'SSN 1-800-772-1213' (the SSA phone line after an SSN label) was masked as an SSN.
+import { describe, it, expect } from 'vitest';
+import { detectPii, maskText } from '../../pii-rules.js';
+import { detectPii as mainDetect } from './support/pii-rules-main-a92f5fa.mjs';
+import { generateCorpus } from './support/synthetic-docs.mjs';
+
+const kinds = (t) => detectPii(t).map((f) => f.kind);
+const key = (f) => `${f.kind}@${f.start}-${f.end}`;
+
+/** Findings head has that lib main did not. Throws if head DROPPED or CHANGED any main finding. */
+function added(text) {
+  const head = detectPii(text);
+  const headKeys = new Set(head.map(key));
+  const main = mainDetect(text);
+  for (const f of main) if (!headKeys.has(key(f))) throw new Error(`main finding lost: ${key(f)} in ${JSON.stringify(text)}`);
+  const mainKeys = new Set(main.map(key));
+  return head.filter((f) => !mainKeys.has(key(f)));
+}
+
+/** An added finding is allowed only as the #3558 prefix: routing / bank, then a dash, then an SSN / ITIN finding. */
+function isGluedPrefix(text, f, all) {
+  if (f.kind !== 'routing' && f.kind !== 'bank_account') return false;
+  const gap = /^[ \t]*-[ \t]*(?:\n[ \t]*)?/.exec(text.slice(f.end));
+  if (!gap) return false;
+  return all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.start === f.end + gap[0].length);
+}
+
+describe('#3558: a labelled routing / account number glued by a dash to an SSN is masked on pass 1', () => {
+  it.each([
+    ['Routing 021000021-987-65-4321', 'Routing [REDACTED-ROUTING]-XXX-XX-4321'],
+    ['Routing Number - 021000021-987-65-4321', 'Routing Number - [REDACTED-ROUTING]-XXX-XX-4321'],
+    ['ABA # 021000021-987-65-4321', 'ABA # [REDACTED-ROUTING]-XXX-XX-4321'],
+    ['RTN: 021000021-987-65-\n4321', 'RTN: [REDACTED-ROUTING]-XXX-XX-4321'],
+    // a labelled 9-digit routing number that fails the ABA checksum is still private (bank)
+    ['Routing 123456789-987-65-4321', 'Routing [REDACTED-BANK]-XXX-XX-4321'],
+    // account prefixes the whole-run reading rejected (more than 17 digits in all)
+    ['Account No: 1234-5678-9012-987-65-4321', 'Account No: [REDACTED-BANK]-XXX-XX-4321'],
+    ['Acct # 000123456789-987-65-4321', 'Acct # [REDACTED-BANK]-XXX-XX-4321'],
+  ])('%j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).findings).toEqual([]);
+  });
+
+  it('the kinds are the prefix and the SSN', () => {
+    expect(kinds('Routing 021000021-987-65-4321')).toEqual(['routing', 'ssn']);
+    expect(kinds('Account No: 1234-5678-9012-987-65-4321')).toEqual(['bank_account', 'ssn']);
+  });
+});
+
+describe('#3558 pinned negatives: no new claim without a routing / account label, or for a prefix the label rejects', () => {
+  it.each([
+    // no label: the SSN-shaped tail is claimed exactly as on main, the prefix is not
+    'Order 112-987-65-4321',
+    'Ref 20241203-987-65-4321',
+    'Invoice 2024-987-65-4321 paid',
+    '021000021-987-65-4321',
+    // a label, but the prefix is too short for an account (fewer than 6 digits) or not 9 digits after Routing
+    'Account 2024-987-65-4321',
+    'Routing 12345-987-65-4321',
+    // the label is too far from the value (past the label window): unchanged
+    `Routing ${'.'.repeat(70)} 021000021-987-65-4321`,
+    // no SSN after the dash (a longer dashed number): nothing new
+    'Routing 021000021-987-65-43210',
+    'Account 000123456789-987-65-4321-5',
+  ])('%j adds nothing to lib main', (t) => {
+    expect(added(t)).toEqual([]);
+  });
+});
+
+describe('#3558 differential: every lib main finding is kept; the only additions are glued prefixes', () => {
+  const check = (t, fails) => {
+    const all = detectPii(t);
+    const extra = added(t).filter((f) => !isGluedPrefix(t, f, all));
+    if (extra.length && fails.length < 5) fails.push({ t, extra: extra.map(key) });
+  };
+
+  it('synthetic corpus (2,400 docs, noise 0 and 0.15)', () => {
+    const fails = [];
+    for (const noise of [0, 0.15]) for (const d of generateCorpus({ perClass: 200, seed: 58, noise })) check(d.text, fails);
+    expect(fails).toEqual([]);
+  });
+
+  it('seeded fuzz: 60,000 mixes of labels, glued prefixes, SSNs, cards, addresses', () => {
+    let seed = 3558;
+    const r = () => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+    const pick = (a) => a[Math.floor(r() * a.length)];
+    const atoms = ['Routing', 'Routing Number', 'ABA #', 'RTN:', 'Account', 'Acct #', 'Account No:', 'Member ID', 'SSN', 'DOB',
+      'Mailing address', 'Ship to:', '12 Main St', '021000021-', '123456789-', '000123456789-', '1234-5678-9012-', '4111-1111-',
+      '4111111111117-', '2024-', '12345-', '987-65-4321', '987-65-', '4321', '987-65-4321-5', '4111 1111 1111 1111',
+      '01/02/1980', '2026-11-02', 'Routing Number   Account Number', 'Order', 'x', '55'];
+    const seps = ['', '', ' ', '  ', '\n', '\t', '-', ' - ', ': '];
+    const fails = [];
+    for (let i = 0; i < 60000; i++) {
+      let t = '';
+      const k = 2 + Math.floor(r() * 6);
+      for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      check(t, fails);
+    }
+    expect(fails).toEqual([]);
+  }, 120_000);
+});
+
+describe('#3566: an SSA / toll-free phone after an SSN label is not an SSN', () => {
+  it.each(['SSN 1-800-772-1213', 'SSN questions: 1-800-772-1213', 'SSN: 800-772-1213', 'Call SSA at 1-800-772-1213'])('%j has no findings', (t) => {
+    expect(detectPii(t)).toEqual([]);
+  });
+  it.each([
+    ['SSN 123-45-6789', 'SSN XXX-XX-6789'],
+    ['SSN: 123456789', 'SSN: XXX-XX-6789'],
+    ['SSN 123 45 6789', 'SSN XXX-XX-6789'],
+    // not a phone shape: still masked (fail closed)
+    ['SSN 123-456-789', 'SSN XXX-XX-6789'],
+    ['SSN 1234567890', 'SSN XXX-XX-7890'],
+  ])('%j is still masked', (input, want) => {
+    expect(maskText(input).text).toBe(want);
+  });
+});
