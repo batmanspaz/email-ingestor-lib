@@ -19,7 +19,7 @@ function added(text) {
   const mainKeys = new Set(main.map(key));
   return head.filter((f) => !mainKeys.has(key(f)));
 }
-const afterOnFile = (t, f) => /on[ \t]+(?:file|record)[\s:#.|$\-]*$/i.test(t.slice(Math.max(0, f.start - 40), f.start));
+const afterOnFile = (t, f) => /on[\s-]*(?:(?:our|your|the|my)[ \t]+)?(?:file|records?)(?:[ \t]+with[ \t]+(?:us|you))?[\s:#.|$\-]*$/i.test(t.slice(Math.max(0, f.start - 48), f.start));
 
 describe('#3609: a labelled value after "on file" / "on record" is masked on pass 1', () => {
   it.each([
@@ -31,10 +31,43 @@ describe('#3609: a labelled value after "on file" / "on record" is masked on pas
     ['Account on record: 12345678', 'Account on record: [REDACTED-BANK]'],
     ['Routing on file: 021000021', 'Routing on file: [REDACTED-ROUTING]'],
     ['SSN on file: 123-45-6789', 'SSN on file: XXX-XX-6789'],
+    // lib#133 r1: common variants
+    ['Account on file with us: 12345678', 'Account on file with us: [REDACTED-BANK]'],
+    ['Account on our file: 12345678', 'Account on our file: [REDACTED-BANK]'],
+    ['Account on your file: 12345678', 'Account on your file: [REDACTED-BANK]'],
+    ['Account on the file: 12345678', 'Account on the file: [REDACTED-BANK]'],
+    ['Account on-file: 12345678', 'Account on-file: [REDACTED-BANK]'],
+    ['Account on\nfile: 12345678', 'Account on\nfile: [REDACTED-BANK]'],
+    ['Account on records: 12345678', 'Account on records: [REDACTED-BANK]'],
+    ['Account on file:\n12345678', 'Account on file:\n[REDACTED-BANK]'],
+    // lib#133 r1: medical_id read the word 'on' as a candidate value and gave up before the filler ran
+    ['MRN on file: 12345678', 'MRN on file: [REDACTED-MEDICAL-ID]'],
+    ['Member ID on file: ABC123456', 'Member ID on file: [REDACTED-MEDICAL-ID]'],
+    ['Group # on file 1234567', 'Group # on file [REDACTED-MEDICAL-ID]'],
+    ['Rx # on file: 1234567', 'Rx # on file: [REDACTED-MEDICAL-ID]'],
+    ['Patient account on file: 12345678', 'Patient account on file: [REDACTED-MEDICAL-ID]'],
+    // lib#133 r1: every labelled kind goes through the same skip (each of these is clear on main 10658c6)
+    ['SSN on file: 123456789', 'SSN on file: XXX-XX-6789'],
+    ['ITIN on file: 912345678', 'ITIN on file: XXX-XX-5678'],
+    ['Passport on file: 123456789', 'Passport on file: [REDACTED-PASSPORT]'],
+    ['Driver license on file: D1234567', 'Driver license on file: [REDACTED-ID]'],
+    ['DOB on file: 01/02/1980', 'DOB on file: [REDACTED-DOB]'],
+    ['PIN on file: 12345', 'PIN on file: [REDACTED-PIN]'],
+    ['Prior year AGI on file: $45,000', 'Prior year AGI on file: [REDACTED-AGI]'],
+    ['Diagnosis on file: E11.9', 'Diagnosis on file: [REDACTED-DX]'],
+    ['CPT on file: 99213', 'CPT on file: [REDACTED-DX]'],
   ])('%j', (input, want) => {
     const once = maskText(input).text;
     expect(once).toBe(want);
     expect(maskText(once).findings).toEqual([]);
+  });
+});
+
+describe('#3609: the RED cases above are real (clear on lib main 10658c6)', () => {
+  it.each(['Account on file: 12345678', 'MRN on file: 12345678', 'SSN on file: 123456789', 'Passport on file: 123456789',
+    'DOB on file: 01/02/1980', 'Prior year AGI on file: $45,000', 'CPT on file: 99213'])('%j', (t) => {
+    expect(mainDetect(t)).toEqual([]);
+    expect(detectPii(t).length).toBe(1);
   });
 });
 
@@ -48,24 +81,46 @@ describe('#3609 pinned negatives: unchanged from lib main', () => {
     'on file: 12345678',
     'Account online 12345678 hours',
     'Account onfile 12345678',
+    // lib#133 r1: 'on file' ends a sentence or a line: the next number is not the account's value
+    'Keep your account on file. 1-800-555-0199',
+    'Charged to the account on file.\n94107-1234 is your ZIP',
+    'We have your account on file\n555-123-4567 call us',
+    'Account on file\n20241203',
+    'MRN on file. 12345678',
   ])('%j adds nothing to lib main', (t) => {
     expect(added(t)).toEqual([]);
   });
 });
 
 describe('#3609 differential: every lib main finding kept; additions only after "on file" / "on record"', () => {
-  it('synthetic corpus (2,400 docs, noise 0 and 0.15) + on-file variants', () => {
+  // The corpus writes labels mostly WITHOUT a colon ('Account number 000531257456', 'SSN 987-65-4320'), so the
+  // rewrite inserts ' on file' after the label whatever follows. lib#133 r1: the first version required a colon and
+  // rewrote 0 docs; the counters below make sure this test can never be vacuous again.
+  const LABEL = /(?<![A-Za-z])(Account(?:[ \t]+(?:number|no\.?))?|Acct\.?(?:[ \t]*#)?|Routing(?:[ \t]+number)?|SSN|MRN|Member[ \t]+ID)(?=[ \t]*:?[ \t]*[0-9A-Z])/gi;
+  const countBy = (fs) => fs.reduce((c, f) => ((c[f.kind] = (c[f.kind] ?? 0) + 1), c), {});
+  it('synthetic corpus (noise 0 and 0.15) + an "on file" rewrite of every label', () => {
     const fails = [];
+    let rewritten = 0, additions = 0;
     const check = (t) => {
-      const extra = added(t).filter((f) => !afterOnFile(t, f));
-      if (extra.length && fails.length < 5) fails.push({ t, extra: extra.map(key) });
+      const extra = added(t);
+      additions += extra.length;
+      const bad = extra.filter((f) => !afterOnFile(t, f));
+      if (bad.length && fails.length < 5) fails.push({ t: t.slice(0, 200), extra: bad.map(key) });
     };
     for (const noise of [0, 0.15]) {
       for (const d of generateCorpus({ perClass: 200, seed: 3609, noise })) {
         check(d.text);
-        check(d.text.replace(/(Account|Acct\.?|Routing|SSN)(\s*(?:No\.?|Number|#)?)\s*:/gi, '$1$2 on file:'));
+        const r = d.text.replace(LABEL, '$1 on file');
+        if (r === d.text) continue;
+        rewritten += 1;
+        check(r);
+        // the rewrite must not lose coverage: per kind, head finds at least as much in the rewritten doc
+        const before = countBy(detectPii(d.text)), after = countBy(detectPii(r));
+        for (const k of Object.keys(before)) if ((after[k] ?? 0) < before[k] && fails.length < 5) fails.push({ lost: k, t: r.slice(0, 200) });
       }
     }
     expect(fails).toEqual([]);
+    expect(rewritten).toBeGreaterThan(1000);
+    expect(additions).toBeGreaterThan(1000);
   });
 });
