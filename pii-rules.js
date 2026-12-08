@@ -258,7 +258,8 @@ function createClaims() {
 // Between a label and its value only punctuation, whitespace and filler words may appear ("No.", "number", "is").
 // Anything else (a word, another label) ends the search: looking further is how values bleed between fields.
 // A short bracketed qualifier counts as filler: 'Social Security No. (SSN):', 'Date of Birth (MM/DD/YYYY):'.
-const FILLER = /^(?:[\s:#.|$\-]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z])|num\.?(?![a-z])|is(?![a-z])|on(?![a-z]))/i;
+// #3609: 'on file' / 'on record' count as filler ('Account on file: 12345678'); a bare 'on' already did.
+const FILLER = /^(?:[\s:#.|$\-]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z])|num\.?(?![a-z])|is(?![a-z])|on[ \t]+(?:file|record)(?![a-z])|on(?![a-z]))/i;
 
 /** The value starting within `window` folded chars after p, or null. */
 function valueAfter(s, p, window, valueRe) {
