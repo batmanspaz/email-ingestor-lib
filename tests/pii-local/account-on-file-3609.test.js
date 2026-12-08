@@ -46,6 +46,17 @@ describe('#3609: a labelled value after "on file" / "on record" is masked on pas
     ['Group # on file 1234567', 'Group # on file [REDACTED-MEDICAL-ID]'],
     ['Rx # on file: 1234567', 'Rx # on file: [REDACTED-MEDICAL-ID]'],
     ['Patient account on file: 12345678', 'Patient account on file: [REDACTED-MEDICAL-ID]'],
+    // lib#133 r2: separator variants FILLER accepts without the phrase ('Account: #12345678', 'Account:\n\n1234...')
+    ['Account on file: #12345678', 'Account on file: #[REDACTED-BANK]'],
+    ['Account on file #: 12345678', 'Account on file #: [REDACTED-BANK]'],
+    ['Account on file: # 12345678', 'Account on file: # [REDACTED-BANK]'],
+    ['Account on file:- 12345678', 'Account on file:- [REDACTED-BANK]'],
+    ['Account on file -- 12345678', 'Account on file -- [REDACTED-BANK]'],
+    ['Account on file | 12345678', 'Account on file | [REDACTED-BANK]'],
+    ['Account on file (checking): 12345678', 'Account on file (checking): [REDACTED-BANK]'],
+    ['Account on file:\n\n12345678', 'Account on file:\n\n[REDACTED-BANK]'],
+    ['Account on file:\r\n\r\n12345678', 'Account on file:\r\n\r\n[REDACTED-BANK]'],
+    ['Member ID on file: #A1234567', 'Member ID on file: #[REDACTED-MEDICAL-ID]'],
     // lib#133 r1: every labelled kind goes through the same skip (each of these is clear on main 10658c6)
     ['SSN on file: 123456789', 'SSN on file: XXX-XX-6789'],
     ['ITIN on file: 912345678', 'ITIN on file: XXX-XX-5678'],
@@ -68,6 +79,13 @@ describe('#3609: the RED cases above are real (clear on lib main 10658c6)', () =
     'DOB on file: 01/02/1980', 'Prior year AGI on file: $45,000', 'CPT on file: 99213'])('%j', (t) => {
     expect(mainDetect(t)).toEqual([]);
     expect(detectPii(t).length).toBe(1);
+  });
+});
+
+describe('lib#133 r2: a value that itself looks like the phrase keeps main behaviour', () => {
+  it.each(['Member ID: ON-FILE1234', 'Member ID: ON-FILE-1234', 'Member ID: ONFILE1234'])('%j: same findings as main', (t) => {
+    expect(added(t)).toEqual([]);
+    expect(detectPii(t).map(key)).toEqual(mainDetect(t).map(key));
   });
 });
 
