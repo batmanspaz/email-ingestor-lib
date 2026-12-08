@@ -260,10 +260,27 @@ function createClaims() {
 // A short bracketed qualifier counts as filler: 'Social Security No. (SSN):', 'Date of Birth (MM/DD/YYYY):'.
 const FILLER = /^(?:[\s:#.|$\-]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z])|num\.?(?![a-z])|is(?![a-z])|on(?![a-z]))/i;
 
+// #3609: 'Account on file: 12345678'. An 'on file' / 'on record' phrase between a label and its value is skipped
+// BEFORE the value regex runs (medical_id's value regex would otherwise read the word 'on' as its value and give up).
+// Variants: 'on-file', 'on\nfile' (a wrapped line), 'on our/your/the/my file', 'on records', 'on file with us'.
+// The phrase counts only when the value follows on the same line, after separators ':' '#' '|' '-' (and an optional
+// '(qualifier)'); a line break (at most two, so a blank line) is allowed only after a separator. Prose like
+// 'Keep your account on file. 1-800-555-0199' or 'account on file\n555-123-4567' must not pull the next number in
+// (lib#133 r1). A value stacked under a bare phrase with no separator is left to the verifier.
+// The trailing (?![0-9a-z]) keeps a value that itself starts with the phrase ('ON-FILE1234') a value (lib#133 r2).
+const ON_FILE = /^on(?:[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)(?:(?:our|your|the|my)[ \t]+)?(?:file|records?)(?:[ \t]+with[ \t]+(?:us|you))?(?![0-9a-z])(?=[ \t]*(?:\([^)\n]{0,24}\)[ \t]*)?(?:(?:[:#|-][ \t]*)+(?:\r?\n[ \t]*){0,2})?[0-9A-Za-z$#])/i;
+
 /** The value starting within `window` folded chars after p, or null. */
 function valueAfter(s, p, window, valueRe) {
   let k = p;
   while (k <= p + window && k < s.length) {
+    const of = ON_FILE.exec(s.slice(k, k + 48));
+    if (of) {
+      // A value token that runs past the phrase ('ON-FILE-1234') is the value itself, as on main.
+      valueRe.lastIndex = k;
+      const vm = valueRe.exec(s);
+      if (!vm || vm[0].length <= of[0].replace(/\s+$/, '').length) { k += of[0].length; continue; }
+    }
     valueRe.lastIndex = k;
     const m = valueRe.exec(s);
     if (m) return { start: k, end: k + m[0].length, text: m[0] };
