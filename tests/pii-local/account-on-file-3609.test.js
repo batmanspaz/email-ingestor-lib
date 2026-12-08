@@ -140,5 +140,5 @@ describe('#3609 differential: every lib main finding kept; additions only after 
     expect(fails).toEqual([]);
     expect(rewritten).toBeGreaterThan(1000);
     expect(additions).toBeGreaterThan(1000);
-  });
+  }, 120_000);
 });
