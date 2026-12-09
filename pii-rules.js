@@ -122,6 +122,7 @@ const EIN_SHAPE = /^\d{2}-\d{7}$/;
 // mix its separators: '-987-65 4321'; a lead may too: '123-45 6789', '123  45  6789', T2 r1).
 const SSN_GLUED_LEAD = /^(?:\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{4}|\d{9})(?=[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d)/;
 const SSN_GLUED_LINK = /[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?(\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{4}|\d{9})(?![0-9])/y;
+const SSN_DASHED_AT = /\d{3}-\d{2}-\d{4}(?![0-9])/y; // #3739 T2 r1: a dashed 3-2-4 starting right here
 const SSN_LINK_AFTER_DASH = /[ \t]{0,3}(?:\n[ \t]*)?(\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{4}|\d{9})(?![0-9])/y; // the joiner already claimed
 const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
@@ -560,7 +561,7 @@ export function detectPii(text, opts = {}) {
           const v = valueAfter(s, lm.index + lm[0].length, window, spec.value);
           if (!v) continue;
           for (const dm of v.text.matchAll(/[ \t]*-[ \t]*(?:\n[ \t]*)?/g)) { // DIGIT_TOKEN's dash joiner
-            if (!ssnStarts.has(v.start + dm.index + dm[0].length)) continue;
+            const next = v.start + dm.index + dm[0].length;
             if (spec.name === 'ssn') {
               // #3730 r1: only the last whitespace-bounded group, and only exactly 9 plain digits, so an EIN, a year or a
               // longer number before it (DIGIT_TOKEN joins groups over spaces) is never swallowed into the SSN claim.
@@ -568,17 +569,32 @@ export function detectPii(text, opts = {}) {
               // regex over it: that was quadratic on long link chains, lib#137 T2 r3), so each dash costs O(1).
               let g0 = dm.index;
               while (g0 > 0 && dm.index - g0 < 10 && v.text.charCodeAt(g0 - 1) >= 48 && v.text.charCodeAt(g0 - 1) <= 57) g0--;
-              let took = false;
+              if (g0 < dm.index && claimed.overlaps(v.start + g0, v.start + dm.index)) {
+                // #3739: a dash after a claimed group (the labelled value, a link, an SSN the chain reached) is not the end
+                // of the value. T2 r1: a 9-digit link after it is the same chain, as in tryValue
+                // ('... 987654322-987-65-4323 -987654321', '... 987-65-4323-987654324').
+                SSN_LINK_AFTER_DASH.lastIndex = next;
+                const g = SSN_LINK_AFTER_DASH.exec(s);
+                if (g) claim(isItin(g[1].replace(/\D/g, '')) ? 'itin' : 'ssn', SSN_LINK_AFTER_DASH.lastIndex - g[1].length, SSN_LINK_AFTER_DASH.lastIndex);
+                continue;
+              }
+              // T2 r1: what follows may also be a dashed 3-2-4 that 3e refused because more digits are glued after it
+              // ('SSN: 123456789 987654322-987-65-4323-987654324').
+              SSN_DASHED_AT.lastIndex = next;
+              const dashed = !ssnStarts.has(next) && SSN_DASHED_AT.exec(s);
+              if (!ssnStarts.has(next) && !dashed) continue;
               if (dm.index - g0 === 9 && (g0 === 0 || /[ \t]/.test(v.text[g0 - 1]))) {
                 const kind = spec.accept(v.text.slice(g0, dm.index));
-                if (kind) took = claim(kind, v.start + g0, v.start + dm.index);
+                if (kind && claim(kind, v.start + g0, v.start + dm.index)) {
+                  if (dashed) claim(isItin(dashed[0].replace(/\D/g, '')) ? 'itin' : 'ssn', next, next + dashed[0].length);
+                  continue;
+                }
               }
-              // #3739: a dash after a claimed group (just taken here, a #3738 link, the labelled value) is not the end of
-              // the value: keep looking for a later run glued to an SSN ('SSN: 123456789 -987654321
-              // 987654322-987-65-4323'). Any other group (unclaimed, or no digits) ends the search, as before.
-              if (!took && (g0 === dm.index || !claimed.overlaps(v.start + g0, v.start + dm.index))) break;
+              // #3739 T2 r1: any other group (not 9 digits, not whitespace-bounded) is skipped, not the end of the search:
+              // a later run glued to an SSN is still taken ('SSN: 123456789 2024-987-65-4321 987654322-987-65-4323').
               continue;
             }
+            if (!ssnStarts.has(next)) continue;
             const kind = spec.accept(v.text.slice(0, dm.index));
             if (kind) claim(kind, v.start, v.start + dm.index);
             break;
