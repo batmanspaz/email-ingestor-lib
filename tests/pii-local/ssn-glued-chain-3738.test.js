@@ -73,8 +73,8 @@ describe('#3738 r1 (T2 review): lead / link shapes and dotted-label chains', () 
   });
 });
 
-// (A 9-digit run glued to an SSN AFTER a link, 'SSN: 123456789 -987654321 987654322-987-65-4323', stays clear as on
-// main: the 3g continue-past-claimed fix was quadratic on long link chains (T2 r3) and was reverted; follow-up task.)
+// (A 9-digit run glued to an SSN AFTER a link, 'SSN: 123456789 -987654321 987654322-987-65-4323': fixed in linear time
+// by #3739, see ssn-glued-run-3739.test.js.)
 describe('#3738 r2 (T2 re-check)', () => {
   it.each([
     // a dash-joined link after an after-dash link
