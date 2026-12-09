@@ -37,6 +37,27 @@ describe('#3739: a 9-digit run dash-glued to an SSN after a claimed link is mask
   });
 });
 
+describe('#3739 r1 (T2 review): links after a 3-2-4 the chain reached, and an SSN glued on both sides', () => {
+  it.each([
+    [
+      'SSN: 123456789 -987654321 987654322-987-65-4323 -987654321 987654322-987-65-4323',
+      'SSN: XXX-XX-6789 -XXX-XX-4321 XXX-XX-4322-XXX-XX-4323 -XXX-XX-4321 XXX-XX-4322-XXX-XX-4323',
+    ],
+    ['SSN: 123456789 987654322-987-65-4323-987654324', 'SSN: XXX-XX-6789 XXX-XX-4322-XXX-XX-4323-XXX-XX-4324'],
+  ])('%j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).findings).toEqual([]);
+  });
+  it.each([
+    // a short or long group after a claimed SSN is not a link
+    ['SSN: 123456789 987654322-987-65-4323-12', 'SSN: XXX-XX-6789 XXX-XX-4322-XXX-XX-4323-12'],
+    ['SSN: 123456789 -987654321 -9876543210', 'SSN: XXX-XX-6789 -XXX-XX-4321 -9876543210'],
+  ])('%j', (input, want) => {
+    expect(maskText(input).text).toBe(want);
+  });
+});
+
 describe('#3739 NIT pin (fail closed, LOW): a routing number glued after an SSN label is read as part of the SSN', () => {
   it('the whole glued run is one ssn finding: no routing digit is visible, it counts as ssn, not bank', () => {
     expect(detectPii('SSN: 021000021-987-65-4321').map((f) => f.kind)).toEqual(['ssn']);
