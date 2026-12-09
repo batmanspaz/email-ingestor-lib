@@ -56,8 +56,8 @@ describe('#3738 r1 (T2 review): lead / link shapes and dotted-label chains', () 
   it.each([
     ['S.S.N. 123-45 6789-987 65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'], // mixed-separator lead
     ['SSN: 123  45  6789-987 65 4321 x', 'SSN: XXX-XX-6789-XXX-XX-4321 x'], // double-space lead
-    ['S.S.N. 123-45-6789 - 987 65 4321', 'S.S.N. XXX-XX-6789 - XXX-XX-4321'], // spaced dash after a 9-digit value
-    ['S.S.# 123-45-6789 - 987654321', 'S.S.# XXX-XX-6789 - XXX-XX-4321'],
+    ['S.S.N. 123-45-6789 - 987 65 4321', 'S.S.N. XXX-XX-6789 XXX-XX-4321'], // spaced dash after a 9-digit value
+    ['S.S.# 123-45-6789 - 987654321', 'S.S.# XXX-XX-6789 XXX-XX-4321'],
     ['S.S.N. 123-45-6789-987  65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'], // double-space link
     ['S.S.N. 123-45-6789-987 65 4321-987 65 4322', 'S.S.N. XXX-XX-6789-XXX-XX-4321-XXX-XX-4322'], // walk past one link
     ['S.S.N. 123 45 6789-987 65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'], // spaced lead

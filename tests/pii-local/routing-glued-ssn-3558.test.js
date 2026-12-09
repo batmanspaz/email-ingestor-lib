@@ -8,7 +8,7 @@
 // unchanged and the only new findings are that prefix.
 //
 import { describe, it, expect } from 'vitest';
-import { detectPii, maskText } from '../../pii-rules.js';
+import { detectPii, maskText, SSN_LABEL_ALTERNATION } from '../../pii-rules.js';
 import { detectPii as mainDetect } from './support/pii-rules-main-a92f5fa.mjs';
 import { generateCorpus } from './support/synthetic-docs.mjs';
 import { verifyRedactedText } from '../../pii-local-verify.js';
@@ -30,11 +30,21 @@ function added(text) {
  *  plain digits) and is either dash-glued to a digit after it (the chain's lead) or dash-glued to an ssn / itin finding
  *  before it (a link). */
 const SSN_GROUP = /^(?:\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{4}|\d{9})$/;
+const SSN_LABEL_BEFORE = new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])[^0-9]{0,60}$`, 'i');
 function isGluedSsnChain(text, f, all) {
   if (!SSN_GROUP.test(text.slice(f.start, f.end))) return false;
-  if (/^[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d/.test(text.slice(f.end))) return true;
-  const gap = /[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?$/.exec(text.slice(0, f.start));
-  return !!gap && all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.end === f.start - gap[0].length);
+  // lib#137 T2 r1: a lead only right after an SSN-family label (no digit between), so an unlabelled 'Order 123456789-1'
+  // or 'Routing 021000021-55' gaining an ssn claim still fails this differential.
+  if (/^[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d/.test(text.slice(f.end))
+    && SSN_LABEL_BEFORE.test(text.slice(Math.max(0, f.start - 120), f.start))) return true;
+  const before = text.slice(0, f.start);
+  const ssnEndingAt = (end, dashInside) => all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.end === end
+    && (!dashInside || /-[ \t]*$/.test(text.slice(g.start, g.end))));
+  const gap = /[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?$/.exec(before);
+  if (gap && ssnEndingAt(f.start - gap[0].length, false)) return true;
+  // the previous claim already took the joiner ('123456789-' then ' 987654321')
+  const sp = /[ \t]{0,3}(?:\n[ \t]*)?$/.exec(before);
+  return ssnEndingAt(f.start - sp[0].length, true);
 }
 
 /** An added finding is allowed only as the #3558 prefix: routing / bank, then a dash, then an SSN / ITIN finding.
@@ -149,5 +159,17 @@ describe('#3558 3g stays linear', () => {
     const { growth4x, LINEAR_4X_MAX } = await import('./support/scaling.mjs');
     const line = 'Routing 021000021-987-65-4321 Account No: 1234-5678-9012-987-65-4321\n';
     expect(growth4x(maskText, (n) => line.repeat(Math.ceil(n / line.length)), 73_000)).toBeLessThan(LINEAR_4X_MAX);
+  });
+});
+
+describe('lib#137 T2 r1: the #3738 chain allowance needs an SSN label before the lead', () => {
+  it.each(['Order 123456789-1', 'Routing 021000021-55', 'Tracking 940011189-922-1'])('%j: an unlabelled lead is not allowed', (t) => {
+    const f = { kind: 'ssn', start: t.search(/\d/), end: t.search(/\d/) + 9 };
+    expect(isGluedPrefix(t, f, [f])).toBe(false);
+  });
+  it('a labelled lead is allowed', () => {
+    const t = 'SSN: 123-45-6789-12 34';
+    const f = { kind: 'ssn', start: 5, end: 16 };
+    expect(isGluedPrefix(t, f, [f])).toBe(true);
   });
 });
