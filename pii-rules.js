@@ -118,6 +118,10 @@ const isItin = (d) => {
 // that would glue the next line's numbers onto a value.
 const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?|[ \t]{1,3})?\d)*(?![0-9])/y;
 const EIN_SHAPE = /^\d{2}-\d{7}$/;
+// #3738: a labelled SSN's leading 9 digits right before a dash, and one dash-glued 9-digit link after it (a link may
+// mix its separators: '-987-65 4321').
+const SSN_GLUED_LEAD = /^(?:\d{3}([ \t]{0,3}-[ \t]{0,3}|[ \t])\d{2}\1\d{4}|\d{9})(?=[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d)/;
+const SSN_GLUED_LINK = /[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?(\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{4}|\d{9})(?![0-9])/y;
 const MBI_A = 'ACDEFGHJKMNPQRTUVWXY';
 const MBI_RE = new RegExp(
   `(?<![0-9A-Za-z])[1-9][${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][0-9${MBI_A}][0-9][ -]?[${MBI_A}][${MBI_A}][0-9][0-9](?![0-9A-Za-z])`, 'gi', // any case, dash or space
@@ -361,6 +365,11 @@ export function detectPii(text, opts = {}) {
     if (spec.prefer9) {
       const nine = cands.find((c) => c.replace(/\D/g, '').length === 9 && spec.accept(c));
       if (nine) return { kind: spec.accept(nine), end: v.start + nine.length };
+      // #3738: a complete SSN dash-glued to a run that holds whitespace ('SSN: 123-45-6789-987 65 4321', '-12 34') has
+      // no whitespace-bounded 9-digit prefix; it was declined and left in clear. Take the leading SSN up to the dash
+      // (3-2-4 / 3 2 4 with the same separator twice, or 9 plain digits); tryValue then claims the glued 9-digit links.
+      const lead = spec.name === 'ssn' && cands.length > 1 ? SSN_GLUED_LEAD.exec(text) : null;
+      if (lead && spec.accept(lead[0])) return { kind: spec.accept(lead[0]), end: v.start + lead[0].length, chain: true };
       if (cands.length > 1) return null; // joined numbers with no 9-digit prefix: leave them to the format rules
     }
     for (const c of cands) { const kind = spec.accept(c); if (kind) return { kind, end: v.start + c.length }; }
@@ -370,7 +379,18 @@ export function detectPii(text, opts = {}) {
     const v = valueAfter(s, start, win, spec.value);
     if (!v) return false;
     const r = acceptValue(spec, v);
-    return r ? claim(r.kind, v.start, r.end) : false;
+    if (!r || !claim(r.kind, v.start, r.end)) return false;
+    // #3738: every further 9-digit link dash-glued to a labelled SSN is the same chain ('-987 65 4321', '-987654321');
+    // the walk stops at the first link that is not exactly 9 digits ('-12 34'), which stays as written.
+    for (let at = r.end; r.chain;) {
+      SSN_GLUED_LINK.lastIndex = at;
+      const g = SSN_GLUED_LINK.exec(s);
+      if (!g) break;
+      const a = at + g[0].length - g[1].length;
+      if (!claim(isItin(g[1].replace(/\D/g, '')) ? 'itin' : 'ssn', a, at + g[0].length)) break;
+      at += g[0].length;
+    }
+    return true;
   };
   const runLabelled = (spec) => {
     for (const lm of s.matchAll(spec.label)) tryValue(spec, lm.index + lm[0].length, window);

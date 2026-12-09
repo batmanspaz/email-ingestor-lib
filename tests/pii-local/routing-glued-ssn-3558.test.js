@@ -26,10 +26,22 @@ function added(text) {
   return head.filter((f) => !mainKeys.has(key(f)));
 }
 
+/** #3738: a labelled SSN chain. An added ssn / itin finding that is exactly one SSN-shaped group (3-2-4 / 3 2 4 / 9
+ *  plain digits) and is either dash-glued to a digit after it (the chain's lead) or dash-glued to an ssn / itin finding
+ *  before it (a link). */
+const SSN_GROUP = /^(?:\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{4}|\d{9})$/;
+function isGluedSsnChain(text, f, all) {
+  if (!SSN_GROUP.test(text.slice(f.start, f.end))) return false;
+  if (/^[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d/.test(text.slice(f.end))) return true;
+  const gap = /[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?$/.exec(text.slice(0, f.start));
+  return !!gap && all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.end === f.start - gap[0].length);
+}
+
 /** An added finding is allowed only as the #3558 prefix: routing / bank, then a dash, then an SSN / ITIN finding.
  *  #3730 widened 3g to the ssn label, so an ssn / itin prefix glued the same way is allowed too. */
 function isGluedPrefix(text, f, all) {
   if (!['routing', 'bank_account', 'ssn', 'itin'].includes(f.kind)) return false;
+  if ((f.kind === 'ssn' || f.kind === 'itin') && isGluedSsnChain(text, f, all)) return true;
   // #3730 r1: an ssn / itin prefix is exactly one group of 9 plain digits (never an EIN, year or longer run)
   if ((f.kind === 'ssn' || f.kind === 'itin') && !/^\d{9}$/.test(text.slice(f.start, f.end))) return false;
   const gap = /^[ \t]*-[ \t]*(?:\n[ \t]*)?/.exec(text.slice(f.end));
