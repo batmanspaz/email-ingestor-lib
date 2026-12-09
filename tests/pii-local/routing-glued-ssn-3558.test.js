@@ -31,6 +31,7 @@ function added(text) {
  *  before it (a link). */
 const SSN_GROUP = /^(?:\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{4}|\d{9})$/;
 const SSN_LABEL_BEFORE = new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])[^0-9]{0,60}$`, 'i');
+const SSN_LABEL_IN_RUN_BEFORE = new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])[^0-9]{0,60}[0-9][0-9 \\t\\n-]*-[ \\t]*(?:\\n[ \\t]*)?$`, 'i');
 function isGluedSsnChain(text, f, all) {
   if (!SSN_GROUP.test(text.slice(f.start, f.end))) return false;
   // lib#137 T2 r1: a lead only right after an SSN-family label (no digit between), so an unlabelled 'Order 123456789-1'
@@ -38,6 +39,10 @@ function isGluedSsnChain(text, f, all) {
   if (/^[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d/.test(text.slice(f.end))
     && SSN_LABEL_BEFORE.test(text.slice(Math.max(0, f.start - 120), f.start))) return true;
   const before = text.slice(0, f.start);
+  // #3739 T2 r2: a valid dashed 3-2-4 that 3e refused (digits glued after it) is claimed when it sits, after a dash
+  // joiner, in the digit run of an SSN-labelled value ('SSN: 123456789 2024-987-65-4321-987654324').
+  if (/^(?!000)\d{3}-(?!00)\d{2}-(?!0000)\d{4}$/.test(text.slice(f.start, f.end))
+    && SSN_LABEL_IN_RUN_BEFORE.test(text.slice(Math.max(0, f.start - 200), f.start))) return true;
   const ssnEndingAt = (end, dashInside) => all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.end === end
     && (!dashInside || /-[ \t]*$/.test(text.slice(g.start, g.end))));
   const gap = /[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?$/.exec(before);
