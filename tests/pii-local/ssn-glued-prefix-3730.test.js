@@ -29,6 +29,19 @@ describe('#3730: SSN label + 9-digit prefix glued by a dash to an SSN is fully m
   });
 });
 
+describe('#3730 r1: only the last group, exactly 9 plain digits; an EIN / year / longer number before it stays as on main', () => {
+  it.each([
+    ['TIN 12-3456789 1-987-65-4321', 'TIN 12-3456789 1-XXX-XX-4321'],
+    ['TIN 12-3456789 021000021-987-65-4321', 'TIN 12-3456789 XXX-XX-0021-XXX-XX-4321'],
+    ['TIN 12-3456789 2024-987-65-4321', 'TIN 12-3456789 2024-XXX-XX-4321'],
+    ['SSN 2024 021000021-987-65-4321 2024', 'SSN 2024 XXX-XX-0021-XXX-XX-4321 2024'],
+    ['SSN 1234567890123-987-65-4321 2024', 'SSN 1234567890123-XXX-XX-4321 2024'],
+    ['TIN 12-3456789-987-65-4321 2024', 'TIN 12-3456789-XXX-XX-4321 2024'],
+  ])('%j', (input, want) => {
+    expect(maskText(input).text).toBe(want);
+  });
+});
+
 describe('#3730 pinned negatives', () => {
   it.each([
     'SSN 12345678-987-65-4321', // 8-digit prefix: the ssn spec rejects it, so 3g claims nothing new

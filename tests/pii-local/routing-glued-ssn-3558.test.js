@@ -30,6 +30,8 @@ function added(text) {
  *  #3730 widened 3g to the ssn label, so an ssn / itin prefix glued the same way is allowed too. */
 function isGluedPrefix(text, f, all) {
   if (!['routing', 'bank_account', 'ssn', 'itin'].includes(f.kind)) return false;
+  // #3730 r1: an ssn / itin prefix is exactly one group of 9 plain digits (never an EIN, year or longer run)
+  if ((f.kind === 'ssn' || f.kind === 'itin') && !/^\d{9}$/.test(text.slice(f.start, f.end))) return false;
   const gap = /^[ \t]*-[ \t]*(?:\n[ \t]*)?/.exec(text.slice(f.end));
   if (!gap) return false;
   return all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.start === f.end + gap[0].length);
@@ -98,7 +100,8 @@ describe('#3558 differential: every lib main finding is kept; the only additions
     const atoms = ['Routing', 'Routing Number', 'ABA #', 'RTN:', 'Account', 'Acct #', 'Account No:', 'Member ID', 'SSN', 'DOB',
       'Mailing address', 'Ship to:', '12 Main St', '021000021-', '123456789-', '000123456789-', '1234-5678-9012-', '4111-1111-',
       '4111111111117-', '2024-', '12345-', '987-65-4321', '987-65-', '4321', '987-65-4321-5', '4111 1111 1111 1111',
-      '01/02/1980', '2026-11-02', 'Routing Number   Account Number', 'Order', 'x', '55'];
+      '01/02/1980', '2026-11-02', 'Routing Number   Account Number', 'Order', 'x', '55', 'TIN', '12-3456789', 'S.S.N.',
+      '1234567890123-'];
     const seps = ['', '', ' ', '  ', '\n', '\t', '-', ' - ', ': '];
     const fails = [];
     for (let i = 0; i < 60000; i++) {
