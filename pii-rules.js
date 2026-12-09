@@ -249,8 +249,10 @@ const LABELLED = [
   },
 ];
 
-/** #3558: the labels whose value may be glued by a dash to an SSN (3g). */
-const GLUED_PREFIX_SPECS = LABELLED.filter((spec) => spec.name === 'routing' || spec.name === 'bank_account');
+/** #3558: the labels whose value may be glued by a dash to an SSN (3g). #3730: the ssn label too
+ *  ('S.S.N. 021000021-987-65-4321 2024': the joined run has no 9-digit candidate, so prefer9 declined and only the
+ *  3-2-4 tail was claimed). The prefix still has to pass the ssn spec's own accept(): exactly 9 digits, not an EIN. */
+const GLUED_PREFIX_SPECS = LABELLED.filter((spec) => spec.name === 'routing' || spec.name === 'bank_account' || spec.name === 'ssn');
 
 // Address labels: a PERSON's street line follows (same line after a name, or on the next line).
 const ADDRESS_LABEL = /(?<![A-Za-z])(?:ship(?:ping)?[ \t]*to|bill(?:ing)?[ \t]*to|sold[ \t]*to|deliver(?:ed|y)?[ \t]*to|(?:patient|home|mailing|billing|shipping|residential|residence|member|customer|street|insured'?s?)[ \t]+address)(?![a-z])[ \t]*:?/gi;

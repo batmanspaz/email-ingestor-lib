@@ -26,9 +26,10 @@ function added(text) {
   return head.filter((f) => !mainKeys.has(key(f)));
 }
 
-/** An added finding is allowed only as the #3558 prefix: routing / bank, then a dash, then an SSN / ITIN finding. */
+/** An added finding is allowed only as the #3558 prefix: routing / bank, then a dash, then an SSN / ITIN finding.
+ *  #3730 widened 3g to the ssn label, so an ssn / itin prefix glued the same way is allowed too. */
 function isGluedPrefix(text, f, all) {
-  if (f.kind !== 'routing' && f.kind !== 'bank_account') return false;
+  if (!['routing', 'bank_account', 'ssn', 'itin'].includes(f.kind)) return false;
   const gap = /^[ \t]*-[ \t]*(?:\n[ \t]*)?/.exec(text.slice(f.end));
   if (!gap) return false;
   return all.some((g) => (g.kind === 'ssn' || g.kind === 'itin') && g.start === f.end + gap[0].length);
