@@ -72,3 +72,20 @@ describe('#3738 r1 (T2 review): lead / link shapes and dotted-label chains', () 
     expect(detectPii('S.S.N. 123-45-6789-912 70 1234 x').map((f) => f.kind)).toEqual(['ssn', 'itin']);
   });
 });
+
+describe('#3738 r2 (T2 re-check)', () => {
+  it.each([
+    // a number dash-glued to an SSN after a newly claimed link is still claimed by 3g (was left clear)
+    ['SSN: 123456789 -987654321 987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 XXX-XX-4322-XXX-XX-4323'],
+    // a dash-joined link after an after-dash link
+    ['SSN: 123-45-6789 - 987 65 4321 - 987 65 4322', 'SSN: XXX-XX-6789 XXX-XX-4321 - XXX-XX-4322'],
+    // a 10-digit run after a claimed joiner is not a link
+    ['SSN: 123-45-6789 - 9876543210', 'SSN: XXX-XX-6789 9876543210'],
+    // a link may repeat its spaces
+    ['SSN: 123-45-6789-987 65  4321 x', 'SSN: XXX-XX-6789-XXX-XX-4321 x'],
+  ])('%j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).findings).toEqual([]);
+  });
+});
