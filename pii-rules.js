@@ -251,7 +251,7 @@ const LABELLED = [
 
 /** #3558: the labels whose value may be glued by a dash to an SSN (3g). #3730: the ssn label too
  *  ('S.S.N. 021000021-987-65-4321 2024': the joined run has no 9-digit candidate, so prefer9 declined and only the
- *  3-2-4 tail was claimed). The prefix still has to pass the ssn spec's own accept(): exactly 9 digits, not an EIN. */
+ *  3-2-4 tail was claimed). For ssn, 3g takes only the last whitespace-bounded group, and only exactly 9 plain digits (r1). */
 const GLUED_PREFIX_SPECS = LABELLED.filter((spec) => spec.name === 'routing' || spec.name === 'bank_account' || spec.name === 'ssn');
 
 // Address labels: a PERSON's street line follows (same line after a name, or on the next line).
@@ -538,7 +538,19 @@ export function detectPii(text, opts = {}) {
           if (!v) continue;
           for (const dm of v.text.matchAll(/[ \t]*-[ \t]*(?:\n[ \t]*)?/g)) { // DIGIT_TOKEN's dash joiner
             if (!ssnStarts.has(v.start + dm.index + dm[0].length)) continue;
-            const kind = spec.accept(v.text.slice(0, dm.index));
+            const prefix = v.text.slice(0, dm.index);
+            if (spec.name === 'ssn') {
+              // #3730 r1: only the last whitespace-bounded group, and only exactly 9 plain digits, so an EIN, a year or a
+              // longer number before it (DIGIT_TOKEN joins groups over spaces) is never swallowed into the SSN claim.
+              const group = /[0-9]+$/.exec(prefix)?.[0] ?? '';
+              const g0 = prefix.length - group.length;
+              if (/^\d{9}$/.test(group) && (g0 === 0 || /[ \t]/.test(prefix[g0 - 1]))) {
+                const kind = spec.accept(group);
+                if (kind) claim(kind, v.start + g0, v.start + dm.index);
+              }
+              break;
+            }
+            const kind = spec.accept(prefix);
             if (kind) claim(kind, v.start, v.start + dm.index);
             break;
           }
