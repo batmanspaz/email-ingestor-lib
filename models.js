@@ -13,6 +13,10 @@
  * tests/ocr-model-alias-2536.test.js checks this mirror against model-config
  * whenever a harness checkout is on disk. On a model change: update
  * model-config first, then this map, then bump the lib SHA in consumers.
+ *
+ * Allow-listed (tasks.db #3721): this is the ONLY lib file permitted to hold raw
+ * model ids; tests/model-alias-allowlist-3721.test.js fails on a raw id anywhere
+ * else in shipped source, and the stack-audit raw-id grep excludes this file.
  */
 
 export const MODEL_ALIASES = Object.freeze({
