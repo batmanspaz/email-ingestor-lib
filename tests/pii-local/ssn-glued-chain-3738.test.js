@@ -22,6 +22,11 @@ describe('#3738: labelled SSN glued by a dash to more digits is masked on pass 1
     ['SSN: 123-45-6789-1234-5678 90', 'SSN: XXX-XX-6789-1234-5678 90'],
     ['SSN: 123-45-6789-987654321 2024', 'SSN: XXX-XX-6789-XXX-XX-4321 2024'],
     ['SSN: 123-45-6789-987-65-4321-987 65 4322', 'SSN: XXX-XX-6789-XXX-XX-4321-XXX-XX-4322'],
+    // a link may mix its separators
+    ['SSN: 123-45-6789-987-65 4321 2024', 'SSN: XXX-XX-6789-XXX-XX-4321 2024'],
+    ['SSN: 123-45-6789-987 65-4321 2024', 'SSN: XXX-XX-6789-XXX-XX-4321 2024'],
+    // a 10-digit link is not an SSN
+    ['SSN: 123-45-6789-9876543210 1', 'SSN: XXX-XX-6789-9876543210 1'],
   ])('%j', (input, want) => {
     const once = maskText(input).text;
     expect(once).toBe(want);
