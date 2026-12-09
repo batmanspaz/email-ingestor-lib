@@ -1,0 +1,65 @@
+// tasks.db #3739. SYNTHETIC values only (SSA advertising range 987-65-4320..4329, 123-45-6789; 021000021 is a public
+// routing number).
+//
+// Follow-up to #3738 (lib#137). In a labelled SSN value, 3g stopped at the FIRST dash that sits before an SSN claim.
+// When that dash belonged to a #3738 link that was already claimed, a later 9-digit run dash-glued to a 3-2-4 SSN stayed
+// in clear: 'SSN: 123456789 -987654321 987654322-987-65-4323' kept 987654322 readable, and so did the second routing-
+// shaped run in 'SSN: 021000021-987-65-4321 021000021-987-65-4322'. The lib#137 r2 fix (continue past a claimed dash)
+// sliced the prefix and ran an end-anchored regex over it at every dash: quadratic, 3.6 s on a 100KB chain (T2 r3),
+// reverted. This fix walks back over at most 10 digits from the dash instead, so each dash costs O(1).
+import { describe, it, expect } from 'vitest';
+import { detectPii, maskText } from '../../pii-rules.js';
+import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
+
+describe('#3739: a 9-digit run dash-glued to an SSN after a claimed link is masked on pass 1', () => {
+  it.each([
+    ['SSN: 123456789 -987654321 987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 XXX-XX-4322-XXX-XX-4323'],
+    ['SSN: 123456789-987654321 987654322-987-65-4323', 'SSN: XXX-XX-6789-XXX-XX-4321 XXX-XX-4322-XXX-XX-4323'],
+    ['SSN: 021000021-987-65-4321 021000021-987-65-4322', 'SSN: XXX-XX-0021-XXX-XX-4321 XXX-XX-0021-XXX-XX-4322'],
+    ['SSN: 123456789 -987654321 -987654322 987654323-987-65-4324', 'SSN: XXX-XX-6789 -XXX-XX-4321 -XXX-XX-4322 XXX-XX-4323-XXX-XX-4324'],
+  ])('%j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).findings).toEqual([]);
+  });
+
+  it.each([
+    // only exactly 9 plain digits before the dash are taken, never a longer run or a short group
+    ['SSN: 123456789 -987654321 9987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 9987654322-XXX-XX-4323'],
+    ['SSN: 123456789 -987654321 4322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 4322-XXX-XX-4323'],
+    // no label: the run before an SSN stays as on main
+    ['Ref 987654322-987-65-4323', 'Ref 987654322-XXX-XX-4323'],
+  ])('%j stays as on main', (input, want) => {
+    expect(maskText(input).text).toBe(want);
+  });
+});
+
+describe('#3739 NIT pin (fail closed, LOW): a routing number glued after an SSN label is read as part of the SSN', () => {
+  it('the whole glued run is one ssn finding: no routing digit is visible, it counts as ssn, not bank', () => {
+    expect(detectPii('SSN: 021000021-987-65-4321').map((f) => f.kind)).toEqual(['ssn']);
+    const r = maskText('SSN: 021000021-987-65-4321');
+    expect(r.text).toBe('SSN: XXX-XX-4321');
+    expect(r.counts.bank).toBe(0);
+  });
+});
+
+describe('#3739 performance: 3g stays linear on 100KB link chains', () => {
+  const mask = (s) => maskText(s);
+  const shapes = [
+    ['spaced-dash links', (n) => `SSN: 123456789${' -987654321'.repeat(Math.ceil(n / 11))}`],
+    ['glued links', (n) => `SSN: 123456789${'-987654321'.repeat(Math.ceil(n / 10))}`],
+    ['runs glued to SSNs after links', (n) => `SSN: 123456789${' -987654321 987654322-987-65-4323'.repeat(Math.ceil(n / 33))}`],
+    ['many labelled chains', (n) => 'SSN: 123456789 -987654321 987654322-987-65-4323 x '.repeat(Math.ceil(n / 50))],
+  ];
+  it.each(shapes)('%s: 100KB well under 500ms', (_name, make) => {
+    const s = make(100_000);
+    expect(s.length).toBeGreaterThanOrEqual(100_000);
+    mask(make(1000)); // warm up
+    const t0 = performance.now();
+    mask(s);
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+  it.each(shapes)('%s: linear growth', (_name, make) => {
+    expect(growth4x(mask, make, 25_000)).toBeLessThan(LINEAR_4X_MAX);
+  });
+});
