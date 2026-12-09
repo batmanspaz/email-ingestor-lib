@@ -63,6 +63,31 @@ describe('#3739 r1 (T2 review): links after a 3-2-4 the chain reached, and an SS
   });
 });
 
+describe('#3739 r2 (T2 re-check)', () => {
+  it.each([
+    // a dashed SSN 3e refused (more digits glued after it) is claimed inside an SSN-labelled value whatever precedes it
+    ['SSN: 123456789 2024-987-65-4321-987654324', 'SSN: XXX-XX-6789 2024-XXX-XX-4321-XXX-XX-4324'],
+    ['SSN: 123456789 1987654322-987-65-4323-5', 'SSN: XXX-XX-6789 1987654322-XXX-XX-4323-5'],
+  ])('%j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).findings).toEqual([]);
+  });
+  it.each([
+    // only a VALID 3-2-4 that ends there
+    ['SSN: 123456789 987654322-000-00-0000-5', 'SSN: XXX-XX-6789 987654322-000-00-0000-5'],
+    ['SSN: 123456789 987654322-987-65-43230', 'SSN: XXX-XX-6789 987654322-987-65-43230'],
+    // a link follows on only from an SSN / ITIN claim, not from a card
+    ['SSN: 123-45-6789 4111111111111111-123456789', 'SSN: XXX-XX-6789 XXXX-XXXX-XXXX-1111-123456789'],
+  ])('%j', (input, want) => {
+    expect(maskText(input).text).toBe(want);
+  });
+  it('an ITIN-shaped link or glued SSN is kind itin', () => {
+    expect(detectPii('SSN: 123456789 -912701234').map((f) => f.kind)).toEqual(['ssn', 'itin']);
+    expect(detectPii('SSN: 123456789 987654322-912-70-1234-5').map((f) => f.kind)).toEqual(['ssn', 'ssn', 'itin']);
+  });
+});
+
 describe('#3739 NIT pin (fail closed, LOW): a routing number glued after an SSN label is read as part of the SSN', () => {
   it('the whole glued run is one ssn finding: no routing digit is visible, it counts as ssn, not bank', () => {
     expect(detectPii('SSN: 021000021-987-65-4321').map((f) => f.kind)).toEqual(['ssn']);
