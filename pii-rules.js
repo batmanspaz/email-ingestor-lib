@@ -567,15 +567,11 @@ export function detectPii(text, opts = {}) {
               // longer number before it (DIGIT_TOKEN joins groups over spaces) is never swallowed into the SSN claim.
               const group = /[0-9]+$/.exec(prefix)?.[0] ?? '';
               const g0 = prefix.length - group.length;
-              let took = false;
               if (/^\d{9}$/.test(group) && (g0 === 0 || /[ \t]/.test(prefix[g0 - 1]))) {
                 const kind = spec.accept(group);
-                if (kind) took = claim(kind, v.start + g0, v.start + dm.index);
+                if (kind) claim(kind, v.start + g0, v.start + dm.index);
               }
-              // #3738 r2: a dash before a #3738 link whose group is already claimed is not the end: look at the next dash
-              // before an SSN ('SSN: 123456789 -987654321 987654322-987-65-4323').
-              if (took || !claimed.overlaps(v.start + g0, v.start + dm.index)) break;
-              continue;
+              break;
             }
             const kind = spec.accept(prefix);
             if (kind) claim(kind, v.start, v.start + dm.index);
