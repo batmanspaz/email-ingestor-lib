@@ -88,6 +88,22 @@ describe('#3739 r2 (T2 re-check)', () => {
   });
 });
 
+describe('#3739 r3 (T2 re-check): mutation pins', () => {
+  it.each([
+    // an ITIN claim is an SSN-family claim the walk follows on from
+    ['SSN: 123456789 2024-912-70-1234-987654324', 'SSN: XXX-XX-6789 2024-XXX-XX-1234-XXX-XX-4324'],
+    // each validity check of the dashed 3-2-4 on its own
+    ['SSN: 123456789 987654322-000-12-3456-5', 'SSN: XXX-XX-6789 987654322-000-12-3456-5'],
+    ['SSN: 123456789 987654322-123-00-4567-5', 'SSN: XXX-XX-6789 987654322-123-00-4567-5'],
+    ['SSN: 123456789 987654322-123-45-0000-5', 'SSN: XXX-XX-6789 987654322-123-45-0000-5'],
+  ])('%j', (input, want) => {
+    expect(maskText(input).text).toBe(want);
+  });
+  it('a 3g link of ITIN shape is kind itin', () => {
+    expect(detectPii('SSN: 123456789 2024-987-65-4321-912701234').map((f) => f.kind)).toEqual(['ssn', 'ssn', 'itin']);
+  });
+});
+
 describe('#3739 NIT pin (fail closed, LOW): a routing number glued after an SSN label is read as part of the SSN', () => {
   it('the whole glued run is one ssn finding: no routing digit is visible, it counts as ssn, not bank', () => {
     expect(detectPii('SSN: 021000021-987-65-4321').map((f) => f.kind)).toEqual(['ssn']);

@@ -31,7 +31,7 @@ function added(text) {
  *  before it (a link). */
 const SSN_GROUP = /^(?:\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t])\d{4}|\d{9})$/;
 const SSN_LABEL_BEFORE = new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])[^0-9]{0,60}$`, 'i');
-const SSN_LABEL_IN_RUN_BEFORE = new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])[^0-9]{0,60}[0-9][0-9 \\t\\n-]*-[ \\t]*(?:\\n[ \\t]*)?$`, 'i');
+const SSN_LABEL_IN_RUN_BEFORE = new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])[^0-9]{0,60}[0-9](?:[0-9 \\t]|-[ \\t]*(?:\\n[ \\t]*)?)*-[ \\t]*(?:\\n[ \\t]*)?$`, 'i');
 function isGluedSsnChain(text, f, all) {
   if (!SSN_GROUP.test(text.slice(f.start, f.end))) return false;
   // lib#137 T2 r1: a lead only right after an SSN-family label (no digit between), so an unlabelled 'Order 123456789-1'
