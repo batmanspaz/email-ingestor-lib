@@ -561,19 +561,25 @@ export function detectPii(text, opts = {}) {
           if (!v) continue;
           for (const dm of v.text.matchAll(/[ \t]*-[ \t]*(?:\n[ \t]*)?/g)) { // DIGIT_TOKEN's dash joiner
             if (!ssnStarts.has(v.start + dm.index + dm[0].length)) continue;
-            const prefix = v.text.slice(0, dm.index);
             if (spec.name === 'ssn') {
               // #3730 r1: only the last whitespace-bounded group, and only exactly 9 plain digits, so an EIN, a year or a
               // longer number before it (DIGIT_TOKEN joins groups over spaces) is never swallowed into the SSN claim.
-              const group = /[0-9]+$/.exec(prefix)?.[0] ?? '';
-              const g0 = prefix.length - group.length;
-              if (/^\d{9}$/.test(group) && (g0 === 0 || /[ \t]/.test(prefix[g0 - 1]))) {
-                const kind = spec.accept(group);
-                if (kind) claim(kind, v.start + g0, v.start + dm.index);
+              // #3739: found by walking back over at most 10 digits from the dash (no prefix slice, no end-anchored
+              // regex over it: that was quadratic on long link chains, lib#137 T2 r3), so each dash costs O(1).
+              let g0 = dm.index;
+              while (g0 > 0 && dm.index - g0 < 10 && v.text.charCodeAt(g0 - 1) >= 48 && v.text.charCodeAt(g0 - 1) <= 57) g0--;
+              let took = false;
+              if (dm.index - g0 === 9 && (g0 === 0 || /[ \t]/.test(v.text[g0 - 1]))) {
+                const kind = spec.accept(v.text.slice(g0, dm.index));
+                if (kind) took = claim(kind, v.start + g0, v.start + dm.index);
               }
-              break;
+              // #3739: a dash after a claimed group (just taken here, a #3738 link, the labelled value) is not the end of
+              // the value: keep looking for a later run glued to an SSN ('SSN: 123456789 -987654321
+              // 987654322-987-65-4323'). Any other group (unclaimed, or no digits) ends the search, as before.
+              if (!took && (g0 === dm.index || !claimed.overlaps(v.start + g0, v.start + dm.index))) break;
+              continue;
             }
-            const kind = spec.accept(prefix);
+            const kind = spec.accept(v.text.slice(0, dm.index));
             if (kind) claim(kind, v.start, v.start + dm.index);
             break;
           }
