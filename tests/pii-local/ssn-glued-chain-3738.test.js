@@ -7,7 +7,7 @@
 // Fix: the labelled SSN also takes a dash-bounded leading SSN (3-2-4 / 3 2 4 / 9 plain), and every further 9-digit
 // link dash-glued to it is claimed too.
 import { describe, it, expect } from 'vitest';
-import { maskText } from '../../pii-rules.js';
+import { detectPii, maskText } from '../../pii-rules.js';
 
 describe('#3738: labelled SSN glued by a dash to more digits is masked on pass 1, every 9-digit link with it', () => {
   it.each([
@@ -34,7 +34,7 @@ describe('#3738: labelled SSN glued by a dash to more digits is masked on pass 1
   });
 });
 
-describe('#3738 over-masking guards: unchanged', () => {
+describe('#3738 over-masking guards and pinned outputs', () => {
   it.each([
     ['EIN 12-3456789', 'EIN 12-3456789'],
     ['TIN 12-3456789-987-65-4321 2024', 'TIN 12-3456789-XXX-XX-4321 2024'],
@@ -49,5 +49,26 @@ describe('#3738 over-masking guards: unchanged', () => {
     ['SSN 123-45-6789 2024', 'SSN XXX-XX-6789 2024'],
   ])('%j', (input, want) => {
     expect(maskText(input).text).toBe(want);
+  });
+});
+
+describe('#3738 r1 (T2 review): lead / link shapes and dotted-label chains', () => {
+  it.each([
+    ['S.S.N. 123-45 6789-987 65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'], // mixed-separator lead
+    ['SSN: 123  45  6789-987 65 4321 x', 'SSN: XXX-XX-6789-XXX-XX-4321 x'], // double-space lead
+    ['S.S.N. 123-45-6789 - 987 65 4321', 'S.S.N. XXX-XX-6789 - XXX-XX-4321'], // spaced dash after a 9-digit value
+    ['S.S.# 123-45-6789 - 987654321', 'S.S.# XXX-XX-6789 - XXX-XX-4321'],
+    ['S.S.N. 123-45-6789-987  65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'], // double-space link
+    ['S.S.N. 123-45-6789-987 65 4321-987 65 4322', 'S.S.N. XXX-XX-6789-XXX-XX-4321-XXX-XX-4322'], // walk past one link
+    ['S.S.N. 123 45 6789-987 65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'], // spaced lead
+    ['S.S.N. 123-45-6789-\n987 65 4321', 'S.S.N. XXX-XX-6789-\nXXX-XX-4321'], // link wrapped to the next line
+  ])('%j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).findings).toEqual([]);
+  });
+
+  it('an ITIN link is kind itin', () => {
+    expect(detectPii('S.S.N. 123-45-6789-912 70 1234 x').map((f) => f.kind)).toEqual(['ssn', 'itin']);
   });
 });
