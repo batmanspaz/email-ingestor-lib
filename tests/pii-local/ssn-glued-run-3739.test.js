@@ -129,15 +129,7 @@ describe('#3739 performance: 3g stays linear on 100KB link chains', () => {
     mask(s);
     expect(performance.now() - t0).toBeLessThan(500);
   });
-  // CI flake 12-12 (run on lib main after dependabot merges): one shape measured 8.43 against the 8 limit, then passed
-  // on rerun. A single growth measurement on a shared runner can catch a GC pause or noisy neighbour on the 4n timing.
-  // Take the best of up to 3 independent measurements: linear work lands near 4-6 on at least one of them, while a
-  // quadratic regression measures ~16 on EVERY attempt, so the guard keeps its strength. The limit itself is unchanged.
   it.each(shapes)('%s: linear growth', (_name, make) => {
-    let best = Infinity;
-    for (let attempt = 0; attempt < 3 && best >= LINEAR_4X_MAX; attempt++) {
-      best = Math.min(best, growth4x(mask, make, 25_000));
-    }
-    expect(best).toBeLessThan(LINEAR_4X_MAX);
+    expect(growth4x(mask, make, 25_000)).toBeLessThan(LINEAR_4X_MAX);
   });
 });
