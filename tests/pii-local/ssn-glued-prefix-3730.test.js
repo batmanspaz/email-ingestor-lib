@@ -6,6 +6,8 @@
 // Fix: the 3g glued-prefix pass (#3558) also covers the ssn label, so the prefix is claimed when it passes the
 // SSN spec's own accept() (exactly 9 digits) and is followed by a dash and an SSN / ITIN claim.
 import { describe, it, expect } from 'vitest';
+// #3744 (Paul 2026-12-12): 5+ clear digits dash-glued to an SSN are masked fail-closed by the final SSN dash-chain sweep
+// (pii-ssn-sweep.js); outputs marked '#3744' below hide more digits than the earlier pins (never fewer).
 import { detectPii, maskText } from '../../pii-rules.js';
 
 describe('#3730: SSN label + 9-digit prefix glued by a dash to an SSN is fully masked on pass 1', () => {
@@ -35,8 +37,8 @@ describe('#3730 r1: only the last group, exactly 9 plain digits; an EIN / year /
     ['TIN 12-3456789 021000021-987-65-4321', 'TIN 12-3456789 XXX-XX-0021-XXX-XX-4321'],
     ['TIN 12-3456789 2024-987-65-4321', 'TIN 12-3456789 2024-XXX-XX-4321'],
     ['SSN 2024 021000021-987-65-4321 2024', 'SSN 2024 XXX-XX-0021-XXX-XX-4321 2024'],
-    ['SSN 1234567890123-987-65-4321 2024', 'SSN 1234567890123-XXX-XX-4321 2024'],
-    ['TIN 12-3456789-987-65-4321 2024', 'TIN 12-3456789-XXX-XX-4321 2024'],
+    ['SSN 1234567890123-987-65-4321 2024', 'SSN ****0123-XXX-XX-4321 2024' /* #3744 */],
+    ['TIN 12-3456789-987-65-4321 2024', 'TIN ****-****6789-XXX-XX-4321 2024' /* #3744 */],
   ])('%j', (input, want) => {
     expect(maskText(input).text).toBe(want);
   });

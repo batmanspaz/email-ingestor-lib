@@ -25,6 +25,8 @@
  * Findings never carry the matched value: {kind, start, end, length, mask} only.
  */
 
+import { ssnSweepEdits } from './pii-ssn-sweep.js';
+
 export const PII_KINDS = Object.freeze([
   'ssn', 'itin', 'bank_account', 'routing', 'dob', 'efile_pin', 'agi', 'dl_id',
   'card', 'passport', 'address', 'medical_id', 'diagnosis',
@@ -631,17 +633,62 @@ export function emptyCounts() {
  */
 export function maskText(text, opts) {
   const src = String(text ?? '');
-  const findings = detectPii(src, opts);
-  // One pass left to right (findings never overlap and are sorted by start); re-slicing the whole string once per
-  // finding was quadratic on long documents (#3544).
+  let findings = detectPii(src, opts);
+  // #3743 / #3744 (Paul 2026-12-12): the SSN dash-chain sweep (pii-ssn-sweep.js, the copy Intake's redactor shares).
+  // Round 0 reads the SOURCE (a finding may have swallowed the joiner: 'SSN 123-45-6789 - 2025-13-31' is claimed with
+  // its ' -', which would hide the chain from a sweep of the output); its edits that overlap no finding are added.
+  // Then it reads the masked OUTPUT until it masks nothing (bounded): it only edits text no finding replaced, so each
+  // edit maps back onto the source. Every sweep edit becomes an ordinary finding (counts as ssn / bank).
+  const asFinding = (e, start, end) => ({ kind: e.cls === 'ssn' ? 'ssn' : 'bank_account', start, end, length: end - start, mask: e.repl, source: 'ssn_sweep' });
+  const merge = (add) => { findings = [...findings, ...add].sort((x, y) => x.start - y.start); };
+  {
+    const add = [];
+    let fi = 0;
+    for (const e of ssnSweepEdits(src).edits) {
+      while (fi < findings.length && findings[fi].end <= e.s) fi++;
+      if (fi < findings.length && findings[fi].start < e.e) continue; // overlaps a finding: that one stands
+      add.push(asFinding(e, e.s, e.e));
+    }
+    if (add.length) merge(add);
+  }
+  let out = applyFindings(src, findings);
+  for (let round = 0; round < 3; round++) {
+    const add = [];
+    for (const e of ssnSweepEdits(out).edits) {
+      const s0 = outToSrc(findings, e.s);
+      const e0 = outToSrc(findings, e.e - 1);
+      if (s0 < 0 || e0 < 0 || e0 - s0 !== e.e - 1 - e.s) continue; // inside / across a mask: never expected, skipped
+      add.push(asFinding(e, s0, e0 + 1));
+    }
+    if (!add.length) break;
+    merge(add);
+    out = applyFindings(src, findings);
+  }
+  const counts = emptyCounts();
+  for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
+  return { text: out, findings, counts };
+}
+
+// One pass left to right (findings never overlap and are sorted by start); re-slicing the whole string once per
+// finding was quadratic on long documents (#3544).
+function applyFindings(src, findings) {
   const parts = [];
   let at = 0;
   for (const f of findings) { parts.push(src.slice(at, f.start), f.mask); at = f.end; }
   parts.push(src.slice(at));
-  const out = parts.join('');
-  const counts = emptyCounts();
-  for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
-  return { text: out, findings, counts };
+  return parts.join('');
+}
+
+/** Source offset of output offset `o` when `o` lies in text no finding replaced; -1 inside a mask. Linear. */
+function outToSrc(findings, o) {
+  let shift = 0; // src - out
+  for (const f of findings) {
+    const outStart = f.start - shift;
+    if (o < outStart) break;
+    if (o < outStart + f.mask.length) return -1;
+    shift += (f.end - f.start) - f.mask.length;
+  }
+  return o + shift;
 }
 
 /**

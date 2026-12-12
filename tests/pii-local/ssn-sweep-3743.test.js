@@ -25,7 +25,7 @@ describe('#3743 the ticket repros (maskText)', () => {
   });
 });
 
-const digitsShown = (t) => (t.match(/\d/g) || []).length;
+const digitsShown = (t) => (t.match(/\p{Nd}/gu) || []).length;
 describe('#3744 shared vectors: the sweep alone', () => {
   it('has the vector list', () => { expect(SSN_SWEEP_VECTORS.length).toBeGreaterThanOrEqual(40); });
   it.each(SSN_SWEEP_VECTORS)('%j', (v) => {
