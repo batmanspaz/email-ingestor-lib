@@ -79,6 +79,9 @@ describe('lib#140 T2 r1', () => {
     // a finding that covers only part of a sweep SSN (a card claimed from its serial): the rest is still hidden
     ['234 - 56 4111 -1111-1111-1111', /234|56 /],
     ['Member ID X343 13-3104', /13-3104/],
+    // r2: a tail group a finding partly covers keeps 5+ uncovered digits hidden
+    ['Ref 234-56-7891-1234 56789 4111 1111 1111 1111', /56789|1234 5/],
+    ['Ref 234-56-7891-1234 5678 912-70-1234', /5678 |1234 5/],
   ])('partial overlap: %j', (input, leak) => {
     const out = maskText(input).text;
     expect(out, out).not.toMatch(leak);

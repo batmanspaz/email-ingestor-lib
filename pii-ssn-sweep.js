@@ -109,7 +109,8 @@ export function ssnSweepEdits(text, { normalize = false } = {}) {
       const b = SWEEP_BACK.exec(v.slice(lo, left));
       if (!b) break;
       const gs = lo + b.index;
-      if (SWEEP_AFTER_MASK.test(v.slice(Math.max(0, gs - 8), gs))) break; // the serial of a masked SSN, not a run
+      // the serial of a masked SSN (always exactly 4 digits), not a run (T2 r2: '**Tax** 123456789', 'TAX123456789')
+      if (b[1].length === 4 && SWEEP_AFTER_MASK.test(v.slice(Math.max(0, gs - 8), gs))) break;
       groups.push({ s: gs, e: gs + b[1].length });
       left = gs;
     }

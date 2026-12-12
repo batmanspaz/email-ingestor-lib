@@ -654,13 +654,16 @@ export function maskText(text, opts) {
     for (const e of ssnSweepEdits(src).edits) {
       while (fi < findings.length && findings[fi].end <= e.s) fi++;
       if (!(fi < findings.length && findings[fi].start < e.e)) { add.push(asFinding(kindOf(e.cls), e.s, e.e, e.repl)); continue; }
-      if (!/^XXX/.test(e.repl)) continue; // a tail group a finding already reaches: that finding stands (as on base)
+      const raw = /^XXX/.test(e.repl); // a raw SSN anchor: every uncovered digit hidden
+      // a tail group a finding partly covers (lib#140 T2 r2): its uncovered part is hidden when it still holds 5+ digits
+      // ('Ref 234-56-7891-1234 56789 4111 1111 1111 1111'); a year beside an SSN claim ('... 987654321 2024') stays.
+      const min = raw ? 1 : 5;
       let at = e.s;
       for (let k = fi; k < findings.length && findings[k].start < e.e; k++) {
-        if (findings[k].start > at) xClear(src, at, findings[k].start, kindOf(e.cls), add, asFinding);
+        if (findings[k].start > at) xClear(src, at, findings[k].start, kindOf(e.cls), add, asFinding, min);
         at = Math.max(at, findings[k].end);
       }
-      if (at < e.e) xClear(src, at, e.e, kindOf(e.cls), add, asFinding);
+      if (at < e.e) xClear(src, at, e.e, kindOf(e.cls), add, asFinding, min);
     }
     if (add.length) findings = [...findings, ...add].sort((x, y) => x.start - y.start);
   }
@@ -703,9 +706,9 @@ export function maskText(text, opts) {
 }
 
 /** Mask every digit of src[a, b) left clear next to a finding (kept as one finding with its other characters). */
-function xClear(src, a, b, kind, add, asFinding) {
+function xClear(src, a, b, kind, add, asFinding, min = 1) {
   const seg = src.slice(a, b);
-  if (!/\p{Nd}/u.test(seg)) return;
+  if ((seg.match(/\p{Nd}/gu) || []).length < min) return;
   add.push(asFinding(kind, a, b, seg.replace(/\p{Nd}/gu, 'X')));
 }
 
