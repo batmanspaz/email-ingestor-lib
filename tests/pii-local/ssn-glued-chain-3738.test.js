@@ -7,6 +7,8 @@
 // Fix: the labelled SSN also takes a dash-bounded leading SSN (3-2-4 / 3 2 4 / 9 plain), and every further 9-digit
 // link dash-glued to it is claimed too.
 import { describe, it, expect } from 'vitest';
+// #3744 (Paul 2026-12-12): 5+ clear digits dash-glued to an SSN are masked fail-closed by the final SSN dash-chain sweep
+// (pii-ssn-sweep.js); outputs marked '#3744' below hide more digits than the earlier pins (never fewer).
 import { detectPii, maskText } from '../../pii-rules.js';
 
 describe('#3738: labelled SSN glued by a dash to more digits is masked on pass 1, every 9-digit link with it', () => {
@@ -19,14 +21,14 @@ describe('#3738: labelled SSN glued by a dash to more digits is masked on pass 1
     ['S.S.N. 123456789-987 65 4321', 'S.S.N. XXX-XX-6789-XXX-XX-4321'],
     ['S.S.# 123456789-987 65 4321 2024', 'S.S.# XXX-XX-6789-XXX-XX-4321 2024'],
     ['SSN: 123-45-6789-12 34', 'SSN: XXX-XX-6789-12 34'],
-    ['SSN: 123-45-6789-1234-5678 90', 'SSN: XXX-XX-6789-1234-5678 90'],
+    ['SSN: 123-45-6789-1234-5678 90', 'SSN: XXX-XX-6789-****-****7890' /* #3744 */],
     ['SSN: 123-45-6789-987654321 2024', 'SSN: XXX-XX-6789-XXX-XX-4321 2024'],
     ['SSN: 123-45-6789-987-65-4321-987 65 4322', 'SSN: XXX-XX-6789-XXX-XX-4321-XXX-XX-4322'],
     // a link may mix its separators
     ['SSN: 123-45-6789-987-65 4321 2024', 'SSN: XXX-XX-6789-XXX-XX-4321 2024'],
     ['SSN: 123-45-6789-987 65-4321 2024', 'SSN: XXX-XX-6789-XXX-XX-4321 2024'],
     // a 10-digit link is not an SSN
-    ['SSN: 123-45-6789-9876543210 1', 'SSN: XXX-XX-6789-9876543210 1'],
+    ['SSN: 123-45-6789-9876543210 1', 'SSN: XXX-XX-6789-****2101' /* #3744 */],
   ])('%j', (input, want) => {
     const once = maskText(input).text;
     expect(once).toBe(want);
@@ -37,10 +39,10 @@ describe('#3738: labelled SSN glued by a dash to more digits is masked on pass 1
 describe('#3738 over-masking guards and pinned outputs', () => {
   it.each([
     ['EIN 12-3456789', 'EIN 12-3456789'],
-    ['TIN 12-3456789-987-65-4321 2024', 'TIN 12-3456789-XXX-XX-4321 2024'],
+    ['TIN 12-3456789-987-65-4321 2024', 'TIN ****-****6789-XXX-XX-4321 2024' /* #3744 */],
     ['TIN 12-3456789 2024-987-65-4321', 'TIN 12-3456789 2024-XXX-XX-4321'],
-    ['SSN 1234567890123-987-65-4321 2024', 'SSN 1234567890123-XXX-XX-4321 2024'],
-    ['SSN 12345678-987 65 4321', 'SSN 12345678-XXX-XX-4321'],
+    ['SSN 1234567890123-987-65-4321 2024', 'SSN ****0123-XXX-XX-4321 2024' /* #3744 */],
+    ['SSN 12345678-987 65 4321', 'SSN ****5678-XXX-XX-4321' /* #3744 */],
     ['Order 112-3456789-1234567 2024', 'Order 112-3456789-1234567 2024'],
     ['Order #123456789-987654321', 'Order #123456789-987654321'],
     ['Call 415-555-1234 or 415-555-1234-22', 'Call 415-555-1234 or 415-555-1234-22'],
@@ -80,7 +82,7 @@ describe('#3738 r2 (T2 re-check)', () => {
     // a dash-joined link after an after-dash link
     ['SSN: 123-45-6789 - 987 65 4321 - 987 65 4322', 'SSN: XXX-XX-6789 XXX-XX-4321 - XXX-XX-4322'],
     // a 10-digit run after a claimed joiner is not a link
-    ['SSN: 123-45-6789 - 9876543210', 'SSN: XXX-XX-6789 9876543210'],
+    ['SSN: 123-45-6789 - 9876543210', 'SSN: XXX-XX-6789 ****3210' /* #3744 */],
     // a link may repeat its spaces
     ['SSN: 123-45-6789-987 65  4321 x', 'SSN: XXX-XX-6789-XXX-XX-4321 x'],
   ])('%j', (input, want) => {

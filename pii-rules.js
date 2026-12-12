@@ -25,6 +25,8 @@
  * Findings never carry the matched value: {kind, start, end, length, mask} only.
  */
 
+import { ssnSweepEdits } from './pii-ssn-sweep.js';
+
 export const PII_KINDS = Object.freeze([
   'ssn', 'itin', 'bank_account', 'routing', 'dob', 'efile_pin', 'agi', 'dl_id',
   'card', 'passport', 'address', 'medical_id', 'diagnosis',
@@ -631,17 +633,128 @@ export function emptyCounts() {
  */
 export function maskText(text, opts) {
   const src = String(text ?? '');
-  const findings = detectPii(src, opts);
-  // One pass left to right (findings never overlap and are sorted by start); re-slicing the whole string once per
-  // finding was quadratic on long documents (#3544).
+  let findings = detectPii(src, opts);
+  // #3743 / #3744 (Paul 2026-12-12): the SSN dash-chain sweep (pii-ssn-sweep.js, the same code as Intake's
+  // ssnSweepEdits; Intake's parity test checks the two give identical edits).
+  // Round 0 reads the SOURCE (a finding may have swallowed the joiner: 'SSN 123-45-6789 - 2025-13-31' is claimed with
+  // its ' -', which would hide the chain from a sweep of the output). An edit that overlaps no finding is added as is;
+  // a raw SSN that a finding only partly covers (lib#140 T2 r1: a card claimed from its serial) still has every
+  // digit the finding leaves clear hidden; a tail group a finding reaches is left to that finding.
+  // Then rounds of the sweep over the masked OUTPUT, until nothing changes (bounded). An output edit maps back onto the
+  // source; one that reaches into a mask absorbs that whole mask (its masked text kept).
+  // KNOWN LIMIT (lib#140 T2 r1, SHOULD, no leak): a sweep mask can give detectPii new context on a second call
+  // ('TIN 659-7\t85 670-742 62-8469*': a second maskText hides 9 more digits). The first call never shows a digit base
+  // hid; a second call only hides more. Re-running detectPii here re-read unrelated context (table rows, years) and
+  // broke pinned outputs, so it is not done.
+  const asFinding = (kind, start, end, mask) => ({ kind, start, end, length: end - start, mask, source: 'ssn_sweep' });
+  const kindOf = (cls) => (cls === 'ssn' ? 'ssn' : 'bank_account');
+  {
+    const add = [];
+    let fi = 0;
+    for (const e of ssnSweepEdits(src).edits) {
+      while (fi < findings.length && findings[fi].end <= e.s) fi++;
+      if (!(fi < findings.length && findings[fi].start < e.e)) { add.push(asFinding(kindOf(e.cls), e.s, e.e, e.repl)); continue; }
+      const raw = /^XXX/.test(e.repl); // a raw SSN anchor: every uncovered digit hidden
+      // a tail group a finding partly covers (lib#140 T2 r2): its uncovered part is hidden when it still holds 5+ digits
+      // ('Ref 234-56-7891-1234 56789 4111 1111 1111 1111'); a year beside an SSN claim ('... 987654321 2024') stays.
+      const min = raw ? 1 : 5;
+      let at = e.s;
+      for (let k = fi; k < findings.length && findings[k].start < e.e; k++) {
+        if (findings[k].start > at) xClear(src, at, findings[k].start, kindOf(e.cls), add, asFinding, min);
+        at = Math.max(at, findings[k].end);
+      }
+      if (at < e.e) xClear(src, at, e.e, kindOf(e.cls), add, asFinding, min);
+    }
+    if (add.length) findings = [...findings, ...add].sort((x, y) => x.start - y.start);
+  }
+  let out = applyFindings(src, findings);
+  for (let round = 0; round < 4; round++) {
+    const map = outMap(findings);
+    const edits = [
+      ...ssnSweepEdits(out).edits.map((e) => ({ s: e.s, e: e.e, repl: e.repl, kind: kindOf(e.cls) })),
+    ].sort((x, y) => x.s - y.s || y.e - x.e);
+    if (!edits.length) break;
+    const add = [];
+    const absorbed = new Set();
+    let last = -1;
+    for (const e of edits) {
+      if (e.s < last) continue; // overlaps an edit already taken this round
+      let A = e.s;
+      let B = e.e;
+      const ia = map.at(A);
+      if (ia.inside) A = map.outStart[ia.i];
+      const ib = map.at(B - 1);
+      if (ib.inside) B = map.outEnd[ib.i];
+      if (A < last) continue;
+      const repl = out.slice(A, e.s) + e.repl + out.slice(e.e, B);
+      if (repl === out.slice(A, B)) continue;
+      let i0 = map.at(A).i; // first finding at or after A
+      if (!map.at(A).inside) i0 += 1;
+      const startSrc = map.toSrc(A);
+      const endSrc = map.toSrc(B);
+      for (let k = Math.max(0, i0); k < findings.length && map.outStart[k] < B; k++) absorbed.add(k);
+      add.push(asFinding(e.kind, startSrc, endSrc, repl));
+      last = B;
+    }
+    if (!add.length) break;
+    findings = [...findings.filter((_, k) => !absorbed.has(k)), ...add].sort((x, y) => x.start - y.start);
+    out = applyFindings(src, findings);
+  }
+  const counts = emptyCounts();
+  for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
+  return { text: out, findings, counts };
+}
+
+/** Mask every digit of src[a, b) left clear next to a finding (kept as one finding with its other characters). */
+function xClear(src, a, b, kind, add, asFinding, min = 1) {
+  const seg = src.slice(a, b);
+  if ((seg.match(/\p{Nd}/gu) || []).length < min) return;
+  add.push(asFinding(kind, a, b, seg.replace(/\p{Nd}/gu, 'X')));
+}
+
+// One pass left to right (findings never overlap and are sorted by start); re-slicing the whole string once per
+// finding was quadratic on long documents (#3544).
+function applyFindings(src, findings) {
   const parts = [];
   let at = 0;
   for (const f of findings) { parts.push(src.slice(at, f.start), f.mask); at = f.end; }
   parts.push(src.slice(at));
-  const out = parts.join('');
-  const counts = emptyCounts();
-  for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
-  return { text: out, findings, counts };
+  return parts.join('');
+}
+
+/**
+ * Output <-> source offsets for sorted, non-overlapping findings. at(o) binary-searches the last finding whose masked
+ * text starts at or before output offset o (i = -1 when none) and says whether o is inside its mask; toSrc(o) maps an
+ * output offset outside every mask, or a mask's start / end, to the source. O(log n) per lookup (lib#140 T2 r1: the
+ * linear scan per edit was quadratic on dense input).
+ */
+function outMap(findings) {
+  const n = findings.length;
+  const outStart = new Array(n);
+  const outEnd = new Array(n);
+  const shiftAfter = new Array(n); // src - out, after finding k
+  let shift = 0;
+  for (let k = 0; k < n; k++) {
+    const f = findings[k];
+    outStart[k] = f.start - shift;
+    outEnd[k] = outStart[k] + f.mask.length;
+    shift += (f.end - f.start) - f.mask.length;
+    shiftAfter[k] = shift;
+  }
+  const at = (o) => {
+    let lo = 0;
+    let hi = n - 1;
+    let i = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (outStart[mid] <= o) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+    return { i, inside: i >= 0 && o < outEnd[i] };
+  };
+  const toSrc = (o) => {
+    const { i, inside } = at(o);
+    if (i < 0) return o;
+    if (inside) return o === outStart[i] ? findings[i].start : findings[i].end; // only a mask's start is passed inside
+    return o + shiftAfter[i];
+  };
+  return { outStart, outEnd, at, toSrc };
 }
 
 /**

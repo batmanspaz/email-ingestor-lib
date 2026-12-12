@@ -9,6 +9,8 @@
 // reverted. This fix walks back over at most 10 digits from the dash instead, so each dash costs O(1).
 import { describe, it, expect } from 'vitest';
 import { detectPii, maskText } from '../../pii-rules.js';
+// #3744 (Paul 2026-12-12): 5+ clear digits dash-glued to an SSN are masked fail-closed by the final SSN dash-chain sweep
+// (pii-ssn-sweep.js); outputs marked '#3744' below hide more digits than the earlier pins (never fewer).
 import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
 
 describe('#3739: a 9-digit run dash-glued to an SSN after a claimed link is masked on pass 1', () => {
@@ -28,10 +30,10 @@ describe('#3739: a 9-digit run dash-glued to an SSN after a claimed link is mask
 
   it.each([
     // only exactly 9 plain digits before the dash are taken, never a longer run or a short group
-    ['SSN: 123456789 -987654321 9987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 9987654322-XXX-XX-4323'],
+    ['SSN: 123456789 -987654321 9987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 ****4322-XXX-XX-4323' /* #3744 */],
     ['SSN: 123456789 -987654321 4322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 4322-XXX-XX-4323'],
     // no label: the run before an SSN stays as on main
-    ['Ref 987654322-987-65-4323', 'Ref 987654322-XXX-XX-4323'],
+    ['Ref 987654322-987-65-4323', 'Ref XXXXX4322-XXX-XX-4323' /* #3744 */],
   ])('%j stays as on main', (input, want) => {
     expect(maskText(input).text).toBe(want);
   });
@@ -51,10 +53,10 @@ describe('#3739 r1 (T2 review): links after a 3-2-4 the chain reached, and an SS
   });
   it.each([
     // a short or long group after a claimed SSN is not a link
-    ['SSN: 123456789 987654322-987-65-4323-12', 'SSN: XXX-XX-6789 XXX-XX-4322-XXX-XX-4323-12'],
-    ['SSN: 123456789 -987654321 -9876543210', 'SSN: XXX-XX-6789 -XXX-XX-4321 -9876543210'],
+    ['SSN: 123456789 987654322-987-65-4323-12', 'SSN: XXX-XX-6789 XXX-XX-4322-XXX-XX-4323-****' /* #3744 */],
+    ['SSN: 123456789 -987654321 -9876543210', 'SSN: XXX-XX-6789 -XXX-XX-4321 -****3210' /* #3744 */],
     // the run before the dash must be whitespace-bounded (space or tab)
-    ['SSN: 123456789 -987654321 55-987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 55-987654322-XXX-XX-4323'],
+    ['SSN: 123456789 -987654321 55-987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321 ****-XXXXX4322-XXX-XX-4323' /* #3744 */],
     ['SSN: 123456789 -987654321\t987654322-987-65-4323', 'SSN: XXX-XX-6789 -XXX-XX-4321\tXXX-XX-4322-XXX-XX-4323'],
     // a short group glued to an SSN does not end the search (fail closed)
     ['SSN: 123456789 2024-987-65-4321 987654322-987-65-4323', 'SSN: XXX-XX-6789 2024-XXX-XX-4321 XXX-XX-4322-XXX-XX-4323'],
@@ -66,8 +68,8 @@ describe('#3739 r1 (T2 review): links after a 3-2-4 the chain reached, and an SS
 describe('#3739 r2 (T2 re-check)', () => {
   it.each([
     // a dashed SSN 3e refused (more digits glued after it) is claimed inside an SSN-labelled value whatever precedes it
-    ['SSN: 123456789 2024-987-65-4321-987654324', 'SSN: XXX-XX-6789 2024-XXX-XX-4321-XXX-XX-4324'],
-    ['SSN: 123456789 1987654322-987-65-4323-5', 'SSN: XXX-XX-6789 1987654322-XXX-XX-4323-5'],
+    ['SSN: 123456789 2024-987-65-4321-987654324', 'SSN: XXX-XX-6789 ****-XXX-XX-4321-XXX-XX-4324' /* #3744 */],
+    ['SSN: 123456789 1987654322-987-65-4323-5', 'SSN: XXX-XX-6789 ****4322-XXX-XX-4323-****' /* #3744 */],
   ])('%j', (input, want) => {
     const once = maskText(input).text;
     expect(once).toBe(want);
@@ -91,7 +93,7 @@ describe('#3739 r2 (T2 re-check)', () => {
 describe('#3739 r3 (T2 re-check): mutation pins', () => {
   it.each([
     // an ITIN claim is an SSN-family claim the walk follows on from
-    ['SSN: 123456789 2024-912-70-1234-987654324', 'SSN: XXX-XX-6789 2024-XXX-XX-1234-XXX-XX-4324'],
+    ['SSN: 123456789 2024-912-70-1234-987654324', 'SSN: XXX-XX-6789 ****-XXX-XX-1234-XXX-XX-4324' /* #3744 */],
     // each validity check of the dashed 3-2-4 on its own
     ['SSN: 123456789 987654322-000-12-3456-5', 'SSN: XXX-XX-6789 987654322-000-12-3456-5'],
     ['SSN: 123456789 987654322-123-00-4567-5', 'SSN: XXX-XX-6789 987654322-123-00-4567-5'],
