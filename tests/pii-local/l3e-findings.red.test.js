@@ -66,7 +66,8 @@ describe('L3e-F3 (keep list): a model card span on an already-masked card glued 
   // Vision drops the space between brand and stars ('VISA************1881'); the model reports the whole token as a
   // card, the post-filter's masked-form check only accepts a value that STARTS with a mask character, so the span is
   // kept and masked XXXX-XXXX-XXXX-XXXX: the last 4 the ledger matches on is gone.
-  it.each(['VISA************1881', 'VISAXXXXXXXXXXXX1111', 'AMEX ************0005', 'MASTERCARD XXXX XXXX XXXX 4444'])('%s keeps its last 4', async (masked) => {
+  it.each(['VISA************1881', 'VISAXXXXXXXXXXXX1111', 'AMEX ************0005', 'MASTERCARD XXXX XXXX XXXX 4444',
+    'AMEX •••• 0005', 'VISA*****  *******1111', 'AMEXXXXX-XXXX-XXXX-0005'])('%s keeps its last 4', async (masked) => {
     const r = await runWith(`${HEAD}${masked}\nThank you`, [['card', masked]]);
     expect(r.ok).toBe(true);
     expect(r.text).toContain(masked.slice(-4));
@@ -91,5 +92,23 @@ describe('L3e-F5 (keep list): the merchant street pushed to the third line is ma
     const r = await runWith(t, [['address', '918 Market Ave, Salem, MA 01970']]);
     expect(r.ok).toBe(true);
     expect(r.text).toContain('918 Market Ave');
+  });
+});
+
+describe('L3e-F6 (keep list): the vendor street is masked when OCR misreads the business suffix or reorders the header', () => {
+  // l3e-invoice-096 (jpeg150): "Sample Consulting LIC" ("LLC" misread) above "307 Commerce Pkwy, Suite 340": no business
+  // evidence, so the model's address span on the vendor's own street was kept and masked. l3e-invoice-051 (skew): the
+  // street was read ABOVE the vendor line.
+  it('a vendor street under "... Consulting LIC  EIN 98-..." is kept', async () => {
+    const t = 'Sample Consulting LIC EIN 98-4547351\n307 Commerce Pkwy, Suite 340\nInvoice INV-4526  Date 2026-08-25\nAmount due $120.00\n';
+    const r = await runWith(t, [['address', '307 Commerce Pkwy, Suite 340']], 'invoice');
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('307 Commerce Pkwy');
+  });
+  it('a vendor street read above its vendor line (no person label anywhere above) is kept', async () => {
+    const t = '670 Commerce Pkwy, Suite 190\nSample Consulting LLC EIN 98-2072676\nInvoice INV-7803\nAmount due $120.00\n';
+    const r = await runWith(t, [['address', '670 Commerce Pkwy, Suite 190']], 'invoice');
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('670 Commerce Pkwy');
   });
 });
