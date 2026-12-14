@@ -1,5 +1,5 @@
-// #2945 L3e — failing shapes found by the harder-set re-benchmark (2026-12-14), pinned RED (like L2 did). Fixes are a
-// later PR; each test turns green when its shape is fixed and is then renamed out of `.red` (tests/red-inventory.test.js).
+// #2945 L3e — failing shapes found by the harder-set re-benchmark (2026-12-14), pinned RED (like L2 did), now GREEN
+// (fix branch fix/2945-l3e-f1-f6; the stricter half of each fix is in l3e-fixes.test.js).
 // SYNTHETIC values only. Report: ~/claude/shared/orchestrator/day-2026-12-14/2945-L3e-BENCHMARK.md.
 import { describe, it, expect } from 'vitest';
 import { createLocalModelClient, llamaServerArgv } from '../../pii-local-model.js';

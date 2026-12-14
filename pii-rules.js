@@ -141,6 +141,15 @@ const DIRECTIONAL = String.raw`(?:[ \t]+(?:N|S|E|W|NE|NW|SE|SW|North|South|East|
 // Greedy word chain (up to 6 words) so '1600 St Charles Ave' takes the LAST suffix; house numbers may be '45-12'.
 export const STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'-]+[ \t]+){0,6}(?:${STREET_SUFFIX})\b\.?${DIRECTIONAL}${UNIT}`;
 const STREET_RE = new RegExp(STREET_RE_SOURCE, 'g');
+// #2945 L3e F2: OCR reads the 'l' of a suffix as I, 1 or | ('Testing Ln' -> 'Testing In'). Those forms are ordinary words
+// or numbers elsewhere ('Checked In', 'Bags In'), so they count ONLY after a person's address label (3f below) and only
+// where a street line ends: a comma, the line end, '#', a unit word or a directional right after.
+const CONFUSED_SUFFIX = [...CLEAR_SUFFIX, ...WORD_SUFFIX].filter((w) => /l/i.test(w))
+  .map((w) => w.split('').map((c) => (/l/i.test(c) ? '[I1|]' : /[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join(''))
+  .join('|');
+const STREET_END = String.raw`(?=\.?[ \t]*(?:[,\n#]|$)|\.?[ \t]+(?:${['Apt', 'Apartment', 'Unit', 'Suite', 'Ste', 'Fl', 'Floor', 'Rm', 'Room', 'Bldg', 'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'North', 'South', 'East', 'West'].map(ci).join('|')})(?![A-Za-z]))`;
+/** STREET_RE_SOURCE plus the OCR-confused suffixes: for the label-anchored person street pass (3f) only. */
+const PERSON_STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'|-]+[ \t]+){0,6}(?:${STREET_SUFFIX}|(?:${CONFUSED_SUFFIX})${STREET_END})(?![A-Za-z0-9])\.?${DIRECTIONAL}${UNIT}`;
 
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
 
@@ -544,7 +553,7 @@ export function detectPii(text, opts = {}) {
     let end = p;
     for (let k = 0; k < 4 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0)); // label line + 3 (label / name / c/o / street)
     if (end < 0) end = s.length;
-    const re = new RegExp(STREET_RE_SOURCE, 'g');
+    const re = new RegExp(PERSON_STREET_RE_SOURCE, 'g');
     const slice = s.slice(p, end);
     for (let m = re.exec(slice); m; m = re.exec(slice)) {
       if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim

@@ -137,6 +137,8 @@ describe('F6: OCR-misread business suffixes are business evidence; a top-line st
     ['a top-line street over a name line', '670 Elm St\nTaylor Example\nInvoice INV-7803\n'],
     ['a top-line street over a plain line', '670 Elm St\nInvoice INV-7803\nAmount due $120.00\n'],
     ['a top-line street with a person label under it', '670 Elm St\nShip to: Sample Consulting LLC\n'],
+    ['a top-line street over its unit line ("11C" is not "LLC")', '670 Elm St\nApt 11C\nInvoice INV-7803\n'],
+    ['a top-line street over a store number / phone line', '670 Elm St\n#12 Tel 555-0100\nInvoice INV-7803\n'],
   ])('%s is still masked and held', async (_n, t) => {
     const r = await runWith(t, [['address', '670 Elm St']], 'invoice');
     expect(r.text).not.toContain('670 Elm');

@@ -143,6 +143,9 @@ export function createLocalModelClient({ baseUrl, fetch: fetchImpl = globalThis.
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               model, temperature: 0, messages: buildMessages(input),
+              // #2945 L3e F1: Qwen3 thinks by default (~500 tokens, ~19 s a page against the 15 s budget); ask the
+              // chat template for no thinking. llamaServerArgv also starts the server with --reasoning off.
+              chat_template_kwargs: { enable_thinking: false },
               response_format: { type: 'json_schema', json_schema: { name: 'pii_spans', strict: true, schema: RESPONSE_SCHEMA } },
             }),
             signal: ac.signal,
@@ -265,7 +268,8 @@ export function llamaServerArgv({ binary, modelPath, port, sandboxProfile: profi
   if (!path.isAbsolute(String(modelPath ?? ''))) throw new Error('modelPath must be absolute');
   const exe = execRealpath(binary);
   return ['sandbox-exec', '-p', profile ?? sandboxProfile(p, exe, { modelPath }), exe, '--model', modelPath,
-    '--host', '127.0.0.1', '--port', String(p), '--no-webui', '--ctx-size', '8192', '--parallel', '1'];
+    '--host', '127.0.0.1', '--port', String(p), '--no-webui', '--ctx-size', '8192', '--parallel', '1',
+    '--reasoning', 'off']; // #2945 L3e F1: no thinking (the request also says so, for a server started elsewhere)
 }
 
 /** Resolves when the file's SHA-256 equals `sha256`; rejects with code E_MODEL_SHA_MISMATCH otherwise. */

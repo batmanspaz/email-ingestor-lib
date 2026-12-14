@@ -50,9 +50,13 @@ export function piiLocalOcrMode(env = {}) {
 // ── post-filter ─────────────────────────────────────────────────────────────────────────────────────
 // linear: a run of mask characters (with spaces/dashes) and at most a last 4
 const MASKED_FORM = /^[*X•#][*X•# -]*[*X•#][ -]?\d{0,4}$/; // two or more mask chars ('X1234' is a value)
+// #2945 L3e F3: a card brand OCR glued (or spaced) to an already-masked card ('VISA************1881', 'AMEX •••• 0005')
+const CARD_BRAND = /^(?:visa|amex|american[ \t]+express|master[ \t]?card|mc|discover|disc|diners(?:[ \t]+club)?|jcb|unionpay)[ \t.:-]*/i;
 const MASK_TOKEN = /\[REDACTED-[A-Z-]*\]/g;
 const PERSON_LABEL = /(?:ship(?:ped)?|bill(?:ed)?|deliver(?:ed|y)?|sold|mail)\s+to\b|\b(?:patient|customer|recipient|member|home)\s*(?:name|address)?\s*:|\battn\b|\bname\s*:/i;
-const BUSINESS = /(?<![A-Za-z])(?:llc|inc|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])|#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/i;
+// #2945 L3e F6: 'LLC' / 'Inc' as OCR misreads them ('LIC', 'L1C', 'IIC', 'lnc', '1nc'); an EIN in the header is a business's
+const BUSINESS = /(?<![A-Za-z0-9])(?:[lI|][l1I|]c|1[lI|]c|[il|1]nc)(?![a-z0-9])|(?<![A-Za-z])(?:f?ein|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])|#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/i;
+const NAME_LINE = /^(?:(?:mr|mrs|ms|dr)\.?\s+)?[A-Za-z][A-Za-z.'-]*(?:\s+(?:&\s+)?[A-Za-z][A-Za-z.'-]*){1,3}$/i;
 const STATE_ZIP = /^(?:[A-Za-z .'-]+,?\s+)?[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
 const MAX_SPAN = 512;
 const MAX_SPANS = 2000;
@@ -100,6 +104,11 @@ export function postFilterSpans(text, spans) {
 function filterPart(t, sp, start, end, out) {
   const value = t.slice(start, end);
   if (MASKED_FORM.test(value)) return; // already masked: a star/X run with at most a last 4
+  if (sp.kind === 'card' && MASKED_FORM.test(value.replace(CARD_BRAND, ''))) return; // F3: brand + masked card
+  // F4: four digits or fewer is a last 4, not a card ('ending in 5100') — unless digits sit right next to it, where it
+  // may be one group of a card the model reported in pieces (that stays a card span).
+  if (sp.kind === 'card' && value.replace(/\D/g, '').length <= 4 && !/\d[ \t\n-]{0,3}$/.test(t.slice(Math.max(0, start - 4), start))
+    && !/^[ \t\n-]{0,3}\d/.test(t.slice(end, end + 4))) return;
   const { s: ls } = lineBounds(t, start);
   const before = t.slice(ls, start);
   // keep-list, for the labelled value ITSELF only: an EIN after its label, an NPI after its label, this year's AGI
@@ -118,11 +127,18 @@ function filterPart(t, sp, start, end, out) {
     while (y > x && /\s/.test(t[y - 1])) y -= 1;
     const part = t.slice(x, y);
     if (!part || !/\d/.test(part) || STATE_ZIP.test(part)) continue;
-    // the business's own header (first two non-empty lines with business evidence above or on them) stays
+    // the business's own header (first three non-empty lines with business evidence above or on them, F5: the verifier's
+    // zone too) stays; on the third line only when the line right above is not a name
     const li = nonEmptyLineIndex(t, x);
-    if (li < 2 && !PERSON_LABEL.test(t.slice(0, x))) {
+    if (li < 3 && !PERSON_LABEL.test(t.slice(0, x))) {
       const upto = t.slice(0, lineBounds(t, x).e);
-      if (BUSINESS.test(upto.slice(0, x - 0).replace(part, ''))) continue;
+      const lineAbove = li === 2 ? t.slice(0, lineBounds(t, x).s).trimEnd().split('\n').at(-1).trim() : '';
+      if (BUSINESS.test(upto.slice(0, x - 0).replace(part, '')) && !(lineAbove && NAME_LINE.test(lineAbove) && !BUSINESS.test(lineAbove))) continue;
+      // F6: a street on the very first line, over a line with business evidence and no person label in the header
+      const { e: le } = lineBounds(t, x);
+      const nextLine = t.slice(le + 1, lineBounds(t, le + 1).e);
+      // (strong evidence only: a store number or a phone line under a street is not a vendor line)
+      if (li === 0 && BUSINESS.test(nextLine.replace(/#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/gi, ' ')) && !PERSON_LABEL.test(nextLine)) continue;
     }
     out.push({ ...sp, start: x, end: y });
   }
