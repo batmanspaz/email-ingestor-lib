@@ -105,10 +105,13 @@ describe('L3e-F6 (keep list): the vendor street is masked when OCR misreads the 
     expect(r.ok).toBe(true);
     expect(r.text).toContain('307 Commerce Pkwy');
   });
-  it('a vendor street read above its vendor line (no person label anywhere above) is kept', async () => {
+  // Case 2 (street read ABOVE the vendor line) is NOT exempted: Tier 2 r1 of lib#143 reproduced escapes through every
+  // first-line exemption tried (generic business words, right-column vendors, 'Lic'). Over-masking a vendor street
+  // only costs keep %; the street stays masked, as on base (Paul's design call, coordinator 2026-12-14).
+  it('a vendor street read above its vendor line stays masked (no first-line exemption)', async () => {
     const t = '670 Commerce Pkwy, Suite 190\nSample Consulting LLC EIN 98-2072676\nInvoice INV-7803\nAmount due $120.00\n';
     const r = await runWith(t, [['address', '670 Commerce Pkwy, Suite 190']], 'invoice');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('670 Commerce Pkwy');
+    expect(r.text).not.toContain('670 Commerce Pkwy');
   });
 });

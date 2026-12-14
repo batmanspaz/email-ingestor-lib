@@ -130,8 +130,8 @@ describe('F6: OCR-misread business suffixes are business evidence; a top-line st
     expect(r.text).toContain('307 Commerce Pkwy');
     expect(hasPersonStreetLine(t)).toBe(false);
   });
-  it('the verifier agrees a top-line street over a vendor line is the vendor\'s', () => {
-    expect(hasPersonStreetLine('670 Commerce Pkwy, Suite 190\nSample Consulting LLC EIN 98-2072676\nInvoice INV-7803\n')).toBe(false);
+  it('the verifier still holds a top-line street over a vendor line (no first-line exemption, lib#143 T2 r1)', () => {
+    expect(hasPersonStreetLine('670 Commerce Pkwy, Suite 190\nSample Consulting LLC EIN 98-2072676\nInvoice INV-7803\n')).toBe(true);
   });
   it.each([
     ['a top-line street over a name line', '670 Elm St\nTaylor Example\nInvoice INV-7803\n'],
