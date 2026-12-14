@@ -14,7 +14,7 @@ import {
 import { SYNTHETIC_MARK, TEST_CARDS, npiValid, ssnInAdvertisingRange } from './support/synthetic-docs.mjs';
 import { assertScratchPath, checkRenderSidecar, forbiddenRoots } from './bench/l3e-guard.mjs';
 import {
-  valueLeaked, keepPresent, scoreDoc, summarizeL3e, buildSummaryJson, ocrScore, foldForLeak,
+  valueLeaked, keepPresent, scoreDoc, summarizeL3e, buildSummaryJson, ocrScore, foldForLeak, assertSummaryTarget,
 } from './bench/l3e-score.mjs';
 
 const corpus = generateL3eCorpus({ seed: 2945, perCloudClass: 30, perLocalKind: 6 });
@@ -307,6 +307,18 @@ describe('L3e summary JSON: exact keys for the PII_BENCHMARK_OS_BUILD setup scri
   it('a failing summary stays gate "fail" in the JSON', () => {
     const r = passing(); r[5] = row({ id: 'x', leaked: ['card'] });
     expect(buildSummaryJson({ ...base, summary: summarizeL3e(r, META) }).gate).toBe('fail');
+  });
+});
+
+describe('L3e summary target: a diagnostic run can never write the setup script\'s file', () => {
+  it('the gate file is written only from sessions with no deviation', () => {
+    expect(() => assertSummaryTarget('/x/day/2945-L3e-summary.json', [{ deviation: null }])).not.toThrow();
+    expect(() => assertSummaryTarget('/x/day/2945-L3e-summary.json', [{ deviation: null }, { deviation: 'LLAMA_ARG_REASONING=off' }])).toThrow(/E_DIAGNOSTIC_RUN/);
+    expect(() => assertSummaryTarget('/x/day/2945-L3e-summary.json', [])).toThrow(/E_DIAGNOSTIC_RUN/);
+  });
+  it('a diagnostic run writes only a file whose name says so', () => {
+    expect(() => assertSummaryTarget('/x/day/2945-L3e-diagnostic-summary.json', [{ deviation: 'LLAMA_ARG_REASONING=off' }])).not.toThrow();
+    expect(() => assertSummaryTarget('/x/day/other.json', [{ deviation: 'LLAMA_ARG_REASONING=off' }])).toThrow(/E_DIAGNOSTIC_RUN/);
   });
 });
 

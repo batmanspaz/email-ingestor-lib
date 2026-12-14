@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ALLOWED_RED = [
+  'tests/pii-local/l3e-findings.red.test.js', // #2945 L3e harder-set re-bench findings (2026-12-14); fixes are a later PR
   'tests/pii-redact/engine-images.red.test.js',
   'tests/pii-redact/engine-other.red.test.js',
   'tests/pii-redact/engine-pdf.red.test.js',
@@ -29,7 +30,7 @@ function walk(dir, out = []) {
 
 describe('RED inventory (what test:green may exclude)', () => {
   const files = walk(ROOT);
-  it('the *.red.test.js files are exactly the seven 10-15 PDF-engine contract files', () => {
+  it('the *.red.test.js files are exactly the seven 10-15 PDF-engine contract files plus the L3e findings', () => {
     expect(files.filter((f) => /\.red\.test\.[cm]?[jt]s$/.test(f)).sort()).toEqual(ALLOWED_RED);
   });
   it('no RED hides under another spelling (.red.spec, -red.test, .RED.)', () => {
