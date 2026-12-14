@@ -553,10 +553,16 @@ export function detectPii(text, opts = {}) {
     let end = p;
     for (let k = 0; k < 4 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0)); // label line + 3 (label / name / c/o / street)
     if (end < 0) end = s.length;
-    const re = new RegExp(PERSON_STREET_RE_SOURCE, 'g');
     const slice = s.slice(p, end);
-    for (let m = re.exec(slice); m; m = re.exec(slice)) {
-      if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
+    // #2945 L3e r1: a clear-suffix street first; the OCR-confused suffixes (F2) only when no clear one was claimed, so a
+    // false 'Tower 1N' / 'Bags In' never takes the label's one claim from the real street under it.
+    for (const src of [STREET_RE_SOURCE, PERSON_STREET_RE_SOURCE]) {
+      const re = new RegExp(src, 'g');
+      let done = false;
+      for (let m = re.exec(slice); m; m = re.exec(slice)) {
+        if (claim('address', p + m.index, p + m.index + m[0].length)) { done = true; break; } // retry past an overlapping claim
+      }
+      if (done) break;
     }
   }
 

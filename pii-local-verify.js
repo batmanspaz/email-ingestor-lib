@@ -332,8 +332,9 @@ const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?
 const cs = (w) => w.split('').map((c) => (/l/i.test(c) ? '[I1|]' : /[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join('');
 const CONFUSED_STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'|-]+\\s+){1,6}(?:${SUFFIXES.filter((w) => w.includes('l')).map(cs).join('|')})(?![A-Za-z0-9])(?=\\.?[ \\t]*(?:[,#]|$)|\\.?[ \\t]+(?:${['apt', 'apartment', 'unit', 'suite', 'ste', 'fl', 'floor', 'rm', 'room', 'bldg', 'n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'north', 'south', 'east', 'west'].map(cs).join('|')})(?![A-Za-z]))`);
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
-// #2945 L3e F6: also 'LLC' / 'Inc' as OCR misreads them ('LIC', 'L1C', 'IIC', 'lnc', '1nc'), never touching a digit
-const BUSINESS = /(?<![A-Za-z0-9])(?:[lI|][l1I|]c|1[lI|]c|[il|1]nc)(?![a-z0-9])|(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
+// #2945 L3e F6: also 'LLC' / 'Inc' as OCR misreads them ('LIC', 'L1C', 'IIC', 'lnc', '1nc'), never touching a digit and
+// only where a company suffix ends (line / column end, punctuation, or an EIN next): 'Driver Lic on file' is not a company
+const BUSINESS = /(?<![A-Za-z0-9])(?:[lI|][l1I|]c|1[lI|]c|[il|1]nc)(?=\s*(?:$|[,.]|\s{2}|f?ein\b))|(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
 const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
 const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
@@ -360,9 +361,6 @@ export function hasPersonStreetLine(text) {
       if (person) return true;
       const prev = si > 0 ? segs[si - 1] : li > 0 ? lines[li - 1] : '';
       if (BUSINESS.test(prev)) continue;
-      // #2945 L3e F6: a street alone at the very top (OCR read it above its vendor line) over a business line: the
-      // vendor's own. Only the first segment of the first line, and only with no person label on the line under it.
-      if (li === 0 && si === 0 && lines[1] && BUSINESS.test(lines[1]) && !PERSON.test(lines[1])) continue;
       // Header zone (the first three lines): business evidence anywhere above — store numbers, phones and URLs count
       // here — as long as no name-like line sits between it and the street. A top line with no evidence is a name.
       if (li <= 2 && headerEvidence([...lines.slice(0, li), ...segs.slice(0, si)])) continue;
