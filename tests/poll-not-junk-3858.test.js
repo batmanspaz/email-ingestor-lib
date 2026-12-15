@@ -136,7 +136,8 @@ describe('#3858 — poll() does not permanently ring SPAM/TRASH ids', () => {
     expect(handler).toHaveBeenCalledTimes(0);
 
     labels.m1 = ['INBOX', 'UNREAD']; // Paul / Apple Mail clicked "Not junk": history now carries labelRemoved SPAM
-    client.getHistory.mockResolvedValueOnce(hist(['m1'], 200));
+    // r1: getHistory says the id came back ONLY through that labelRemoved (re-entry is limited to screened junk)
+    client.getHistory.mockResolvedValueOnce({ ...hist(['m1'], 200), labelRemovedOnly: ['m1'] });
     await poll({ clients: [{ client, label: 'A' }], statePath }, handler);
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler.mock.calls[0][0].id).toBe('m1');
@@ -181,5 +182,66 @@ describe('#3858 P2 — a screened-not-ringed Spam id never wedges a TRUNCATED wi
     const r = await new GmailClient(BASE_CONFIG).getHistory('2000');
     expect(r.ids).toEqual(['x1']);
     expect(r.historyIdById.x1).toBe('2002');
+  });
+});
+
+// ── Tier 2 review r1 (e51b499) ────────────────────────────────────────────────────────────────────────────────────
+describe('#3858 r1 — screened junk never wedges a capped window; only screened junk re-enters', () => {
+  const histR = (ids, startAt, labelRemovedOnly = []) => ({ ...hist(ids, startAt), labelRemovedOnly });
+
+  it('FIX-FIRST: more than maxPerRun junk ids ahead of real mail (untruncated) — real mail is reached and the cursor advances', async () => {
+    const { client, labels } = movingClient();
+    for (const j of ['j1', 'j2', 'j3']) labels[j] = ['SPAM'];
+    labels.real1 = ['INBOX'];
+    seed({ 'a@example.com': { lastHistoryId: '50' } });
+    const handler = vi.fn().mockResolvedValue('processed');
+    const window = ['j1', 'j2', 'j3', 'real1'];
+    for (let run = 0; run < 3; run += 1) {
+      client.getHistory.mockResolvedValueOnce(histR(window, 100));
+      await poll({ clients: [{ client, label: 'A' }], statePath, maxPerRun: 2 }, handler);
+    }
+    expect(handler.mock.calls.map((c) => c[0].id)).toEqual(['real1']);
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8')).accounts['a@example.com'];
+    expect(st.lastHistoryId).toBe('9000');
+    expect(st.processedIds).not.toContain('j1');
+    expect(st.junkScreened).toEqual(expect.arrayContaining(['j1', 'j2', 'j3']));
+    // screened junk is not re-fetched once screened
+    expect(client.fetchMetadata.mock.calls.filter(([id]) => id === 'j1')).toHaveLength(1);
+  });
+
+  it('FIX-FIRST: re-screening the same junk is not progress (a wedged window still counts toward the stall alarm)', async () => {
+    const { client, labels } = movingClient();
+    labels.j1 = ['SPAM'];
+    seed({ 'a@example.com': { lastHistoryId: '50', junkScreened: ['j1'] } });
+    // j1 came back via labelRemoved (e.g. TRASH removed) but is STILL Spam: re-screened, nothing handled, truncated window
+    client.getHistory.mockResolvedValue({ ids: ['x9', 'j1'], truncated: true, historyIdById: { x9: '100', j1: '101' }, lastEnumeratedHistoryId: '101', labelRemovedOnly: ['j1'] });
+    client.fetchMetadata.mockImplementation(async (id) => { if (id === 'x9') throw new Error('boom'); return meta(id, labels[id]); });
+    const handler = vi.fn().mockResolvedValue('processed');
+    await poll({ clients: [{ client, label: 'A' }], statePath }, handler);
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8')).accounts['a@example.com'];
+    expect(st.stalledRuns).toBeGreaterThanOrEqual(1);
+  });
+
+  it('SHOULD: a message restored from Trash that was handled NORMALLY before (evicted from the ring) is NOT handled again', async () => {
+    const { client, labels } = movingClient();
+    labels.r1 = ['INBOX'];
+    seed({ 'a@example.com': { lastHistoryId: '50' } }); // ring evicted r1 long ago; it was never junk-screened
+    client.getHistory.mockResolvedValueOnce(histR(['r1'], 100, ['r1']));
+    const handler = vi.fn().mockResolvedValue('processed');
+    await poll({ clients: [{ client, label: 'A' }], statePath }, handler);
+    expect(handler).not.toHaveBeenCalled();
+    expect(client.fetchMetadata).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(statePath, 'utf8')).accounts['a@example.com'].lastHistoryId).toBe('9000');
+  });
+
+  it('getHistory reports which ids arrived ONLY through a SPAM/TRASH labelRemoved (labelRemovedOnly)', async () => {
+    mockHistoryList.mockReset();
+    mockHistoryList.mockResolvedValueOnce(page([
+      { id: '3001', messagesAdded: [{ message: { id: 'both' } }] },
+      { id: '3002', labelsRemoved: [{ message: { id: 'both' }, labelIds: ['SPAM'] }] },
+      { id: '3003', labelsRemoved: [{ message: { id: 'only' }, labelIds: ['TRASH'] }] },
+    ]));
+    const r = await new GmailClient(BASE_CONFIG).getHistory('3000');
+    expect(r.labelRemovedOnly).toEqual(['only']);
   });
 });
