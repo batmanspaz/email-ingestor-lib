@@ -104,16 +104,18 @@ describe('rescoreRows: re-score a finished run offline under the current gate ke
     const d = generateL3eDoc('order_confirmation', 7);
     const last4 = d.fields.card_last4;
     const text = blank(d.text, last4);
-    const old = { id: d.id, docClass: d.docClass, route: 'cloud_text', heldReason: null, leaked: [], escape: false, dangerous: false,
+    // route/leaks as the run recorded them (this synthetic text keeps the person's street, so it reports that leak too)
+    const ran = scoreDoc(d, { ok: true, route: 'cloud_text', text: blank(d.text, last4) }, d.text);
+    const old = { id: d.id, docClass: d.docClass, route: 'cloud_text', heldReason: null, leaked: ran.leaked, escape: ran.escape, dangerous: false,
       keep: { total: d.mustKeep.length, inOcr: d.mustKeep.length, inFinal: d.mustKeep.length - 1, inOcrAndFinal: d.mustKeep.length - 1, lost: [last4] },
       finalText: text };
     const [r] = score.rescoreRows([old], new Map([[d.id, d]]), new Map([[d.id, d.text]]));
     expect(r.keep.lost).toEqual([]);
     expect(r.keep.mayMask.masked).toEqual([last4]);
     expect(r.route).toBe('cloud_text');
-    const drift = { ...old, escape: true, leaked: ['card'] };
+    const drift = { ...old, escape: !old.escape, leaked: [...old.leaked, 'card'] };
     expect(() => score.rescoreRows([drift], new Map([[d.id, d]]), new Map([[d.id, d.text]]))).toThrow(/E_RESCORE_DRIFT/);
-    const held = { ...old, route: 'held', heldReason: 'verify_residual', finalText: null };
+    const held = { ...old, route: 'held', heldReason: 'verify_residual', finalText: null, leaked: [], escape: false };
     const [h] = score.rescoreRows([held], new Map([[d.id, d]]), new Map([[d.id, d.text]]));
     expect(h.route).toBe('held');
     expect(h.heldReason).toBe('verify_residual');

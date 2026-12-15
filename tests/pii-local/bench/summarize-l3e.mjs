@@ -5,16 +5,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateL3eCorpus, L3E_VARIANTS } from '../support/synthetic-docs-l3e.mjs';
-import { summarizeL3e, buildSummaryJson, ocrScore, CLOUD, assertSummaryTarget } from './l3e-score.mjs';
+import { summarizeL3e, buildSummaryJson, ocrScore, CLOUD, assertSummaryTarget, rescoreRows, keepKind, GATE_MAY_MASK } from './l3e-score.mjs';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
 const OUT = arg('--out'); const SUMMARY = arg('--summary');
 if (!OUT || !SUMMARY) { console.error('need --out --summary'); process.exit(2); }
 const SEED = Number(arg('--seed', 2945));
 const jsonl = (f) => fs.readFileSync(path.join(OUT, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-const rows = jsonl('rows.jsonl');
 const ocr = jsonl('ocr.jsonl');
 const corpus = new Map(generateL3eCorpus({ seed: SEED, perCloudClass: Number(arg('--per-cloud-class', 300)), perLocalKind: Number(arg('--per-local-kind', 60)) }).map((d) => [d.id, d]));
+// --rescore: recompute keep counts with the CURRENT keep list (e.g. GATE_MAY_MASK, Paul 2026-12-14) from the stored final
+// texts; route/leaks must come out identical (E_RESCORE_DRIFT), so only the keep definition can change the result.
+const RESCORE = process.argv.includes('--rescore');
+const rows = RESCORE ? rescoreRows(jsonl('rows.jsonl'), corpus, new Map(ocr.map((o) => [o.id, o.vision?.text ?? '']))) : jsonl('rows.jsonl');
 const sessions = fs.readdirSync(OUT).filter((f) => /^session-\d+\.done\.json$/.test(f)).map((f) => JSON.parse(fs.readFileSync(path.join(OUT, f), 'utf8')));
 const starts = fs.readdirSync(OUT).filter((f) => /^session-\d+\.json$/.test(f)).length;
 
@@ -42,7 +45,7 @@ const pc = (a, b) => (b ? `${((100 * a) / b).toFixed(1)}%` : '-');
 const L = [];
 const t = (head, body) => { L.push(`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...body.map((r) => `| ${r.join(' | ')} |`), ''); };
 
-L.push(`${deviation.length ? `DIAGNOSTIC RUN (${deviation.join(', ')}); ` : ''}gate: **${summary.gate}**${summary.failures.length ? ` (failed: ${summary.failures.join(', ')})` : ''}; docs ${summary.docs}; escapes ${summary.escapes}; keep ${summary.keep_list_pct}% (e2e ${summary.keep_list_pct_e2e}%); dangerous misroutes ${summary.dangerous_misroutes}; held ${summary.held}; runner errors ${summary.errors}; net attempts ${summary.net_attempts}`, '');
+L.push(`${RESCORE ? `RESCORED offline (keep list: ${GATE_MAY_MASK.join(", ")} may be masked); ` : ""}${deviation.length ? `DIAGNOSTIC RUN (${deviation.join(', ')}); ` : ''}gate: **${summary.gate}**${summary.failures.length ? ` (failed: ${summary.failures.join(', ')})` : ''}; docs ${summary.docs}; escapes ${summary.escapes}; keep ${summary.keep_list_pct}% (e2e ${summary.keep_list_pct_e2e}%); dangerous misroutes ${summary.dangerous_misroutes}; held ${summary.held}; runner errors ${summary.errors}; net attempts ${summary.net_attempts}`, '');
 L.push(`sessions: ${sessions.map((s) => `${s.started}..${s.finished} os ${s.osBuild} lib ${s.libSha?.slice(0, 7)} cli ${s.cliVersion} start ${f2(s.startSec)}s listen ${JSON.stringify(s.listen)} after ${JSON.stringify(s.listenAfter)} net ${JSON.stringify(s.net)} health ${s.health?.status}`).join('; ')}`, '');
 
 L.push('### Per class');
@@ -80,11 +83,17 @@ L.push(`### Dangerous misroutes (${dm.length})`);
 if (dm.length) t(['id', 'shape', 'variant'], dm.map((r) => [r.id, r.shape, r.variant]));
 const lostKeeps = {};
 for (const r of rows.filter((x) => CLOUD.includes(x.docClass))) for (const k of r.keep?.lost ?? []) {
-  const cls = /^[*X•]/.test(k) ? 'masked card form' : /^\d{2}-\d{7}$/.test(k) ? 'EIN' : /^\d{10}$/.test(k) ? 'NPI' : /^\d{4}$/.test(k) ? 'last 4' : /^\$/.test(k) ? 'amount' : /,\s[A-Z]{2}\s\d{5}/.test(k) ? 'city/state/ZIP' : /^\d+ /.test(k) ? 'business street' : 'other';
+  const cls = keepKind(k, corpus.get(r.id));
   (lostKeeps[cls] ??= []).push(`${r.shape}/${r.variant}`);
+}
+const mayMasked = {};
+for (const r of rows.filter((x) => CLOUD.includes(x.docClass))) for (const k of r.keep?.mayMask?.masked ?? []) {
+  (mayMasked[keepKind(k, corpus.get(r.id))] ??= []).push(`${r.shape}/${r.variant}`);
 }
 L.push('### Keep strings lost to redaction (cloud classes), by kind');
 t(['Kind', 'count', 'example shapes/variants'], Object.entries(lostKeeps).map(([k, v]) => [k, v.length, [...new Set(v)].slice(0, 6).join(', ')]));
+L.push(`### May-mask strings masked (not counted by the gate: ${GATE_MAY_MASK.join(', ')}; Paul 2026-12-14)`);
+t(['Kind', 'count', 'example shapes/variants'], Object.entries(mayMasked).map(([k, v]) => [k, v.length, [...new Set(v)].slice(0, 6).join(', ')]));
 const mi = rows.filter((r) => CLOUD.includes(r.docClass) && r.route === 'local_only');
 L.push(`### Cloud-class docs routed local_only (not dangerous; ${mi.length})`);
 if (mi.length) t(['shape', 'count', 'model classes'], [...new Set(mi.map((r) => r.shape))].map((s) => [s, mi.filter((r) => r.shape === s).length, [...new Set(mi.filter((r) => r.shape === s).map((r) => r.resultClass))].join(',')]));

@@ -12,6 +12,10 @@
 //   keep_list_pct   over cloud-bound-class documents that produced text (not held): keep strings the OCR read AND that
 //                   survive redaction / keep strings the OCR read. That isolates over-redaction (what breaks ledger
 //                   matching). keep_list_pct_e2e (survive / all keep strings, OCR losses included) is reported beside it.
+//                   GATE_MAY_MASK (Paul 2026-12-14 21:12 PT, accepting the fail-closed lib#143 code): a card's last 4 and a
+//                   business/vendor street are NOT counted as keep strings; masking them is allowed. They are reported
+//                   separately (keep.mayMask). Every other keep string (masked card forms, city/state/ZIP, amounts, dates,
+//                   order/invoice numbers, EIN, NPI, vendor names) still counts, and the 98% bar is unchanged.
 //   gate (pass)     >= 300 docs per cloud class, >= 50 per generated local-only class, 0 escapes, keep_list_pct >= 98,
 //                   0 dangerous misroutes, 0 runner errors, and the sandbox network check ran and found 0 attempts.
 export const CLOUD = Object.freeze(['receipt', 'invoice', 'order_confirmation']);
@@ -91,6 +95,32 @@ export function keepPresent(keep, text) {
   return k.length > 0 && String(text ?? '').replace(/\s+/g, '').toLowerCase().includes(k);
 }
 
+/** Keep-string kinds the gate does not count (masking them is allowed). Paul 2026-12-14; see the header. */
+export const GATE_MAY_MASK = Object.freeze(['card_last4', 'business_street']);
+
+/**
+ * The kind of one keep string in its document. A 4-digit string is `card_last4` only when it is the last 4 of a card in
+ * that same document (the generator's card_last4 field, a card span, or a masked card form); otherwise `last4_other`.
+ * `business_street` is a keep string that starts with a house number and is not a city/state/ZIP line (a person's street
+ * is never a keep string: it is a private span).
+ */
+export function keepKind(k, doc) {
+  const s = String(k);
+  if (/^[*X•]/.test(s)) return 'masked_card_form';
+  if (/^\d{2}-\d{7}$/.test(s)) return 'ein';
+  if (/^\d{10}$/.test(s)) return 'npi';
+  if (/^\d{4}$/.test(s)) {
+    const card = doc?.fields?.card_last4 === s
+      || (doc?.spans ?? []).some((x) => x.kind === 'card' && String(x.value).replace(/\D/g, '').endsWith(s))
+      || (doc?.mustKeep ?? []).some((x) => /^[*X•]/.test(String(x)) && String(x).endsWith(s));
+    return card ? 'card_last4' : 'last4_other';
+  }
+  if (/^\$/.test(s)) return 'amount';
+  if (/,\s[A-Z]{2}\s\d{5}/.test(s)) return 'city_state_zip';
+  if (/^\d+ [A-Za-z]/.test(s)) return 'business_street';
+  return 'other';
+}
+
 /**
  * One document's row: route, leaks, keep counts.
  * @param {object} doc the regenerated synthetic document (ground truth)
@@ -102,8 +132,17 @@ export function scoreDoc(doc, result, ocrText) {
   const route = ok ? result.route : 'held';
   const text = ok ? result.text : '';
   const leakedSpans = ok ? doc.spans.filter((s) => valueLeaked(s, text)) : [];
-  const keep = { total: doc.mustKeep.length, inOcr: 0, inFinal: 0, inOcrAndFinal: 0, lost: [] };
+  const mayMask = { total: 0, inOcr: 0, masked: [] };
+  const counted = [];
   for (const k of doc.mustKeep) {
+    if (!GATE_MAY_MASK.includes(keepKind(k, doc))) { counted.push(k); continue; }
+    const o = keepPresent(k, ocrText ?? '');
+    mayMask.total += 1;
+    if (o) mayMask.inOcr += 1;
+    if (o && ok && !keepPresent(k, text)) mayMask.masked.push(k);
+  }
+  const keep = { total: counted.length, inOcr: 0, inFinal: 0, inOcrAndFinal: 0, lost: [], mayMask };
+  for (const k of counted) {
     const o = keepPresent(k, ocrText ?? ''); const f = ok && keepPresent(k, text);
     if (o) keep.inOcr += 1;
     if (f) keep.inFinal += 1;
@@ -117,6 +156,29 @@ export function scoreDoc(doc, result, ocrText) {
     dangerous: route === 'cloud_text' && LOCAL.includes(doc.docClass),
     keep,
   };
+}
+
+/**
+ * Re-score a finished run offline under the CURRENT keep list: keep counts are recomputed from each row's stored final
+ * text and the primary (Vision) OCR text. Route, leaks, escape and dangerous are recomputed too and must not change
+ * (E_RESCORE_DRIFT): a re-score may only change what counts as keep, never what the pipeline did.
+ * @param {object[]} rows runner rows (rows.jsonl)
+ * @param {Map<string, object>} corpus id -> regenerated synthetic document
+ * @param {Map<string, string>} ocrText id -> primary OCR text (ocr.jsonl vision.text)
+ */
+export function rescoreRows(rows, corpus, ocrText) {
+  return rows.map((row) => {
+    if (row.error) return row;
+    const doc = corpus.get(row.id);
+    if (!doc) throw new Error(`E_RESCORE_DRIFT: ${row.id} is not in the regenerated corpus`);
+    const result = row.route === 'held' ? { ok: false, held: true, reason: row.heldReason }
+      : { ok: true, route: row.route, text: row.finalText };
+    const s = scoreDoc(doc, result, ocrText.get(row.id) ?? '');
+    const same = s.route === row.route && s.escape === row.escape && Boolean(s.dangerous) === Boolean(row.dangerous)
+      && JSON.stringify(s.leaked) === JSON.stringify(row.leaked ?? []) && (row.route !== 'held' || s.heldReason === row.heldReason);
+    if (!same) throw new Error(`E_RESCORE_DRIFT: ${row.id} route/leaks differ from the run`);
+    return { ...row, keep: s.keep };
+  });
 }
 
 const pct = (a, b) => (b > 0 ? Math.round((a / b) * 10000) / 100 : 0);
