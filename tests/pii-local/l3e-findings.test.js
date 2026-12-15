@@ -87,11 +87,12 @@ describe('L3e-F4 (keep list): a bare last 4 reported as a card is masked everywh
 describe('L3e-F5 (keep list): the merchant street pushed to the third line is masked as a private address', () => {
   // l3e-receipt-052 (skew): Vision ordered "Tel (217) 555-0105" before the store's street, so the street sits on the
   // third non-empty line; the post-filter's header zone is the first two lines (the verifier's is three).
-  it('a business street under a store header and its phone line is kept', async () => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no header keep; every r1-r3 keep rule leaked a person's street.
+  it('a business street under a store header and its phone line is masked (keep-list loss accepted)', async () => {
     const t = 'PLACEHOLDER CAFE #8166\nTel (217) 555-0105\n918 Market Ave, Salem, MA 01970\nOrder 65-8539\nTOTAL $28.73\n';
     const r = await runWith(t, [['address', '918 Market Ave, Salem, MA 01970']]);
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('918 Market Ave');
+    expect(r.text).not.toContain('918 Market Ave');
   });
 });
 
@@ -99,11 +100,12 @@ describe('L3e-F6 (keep list): the vendor street is masked when OCR misreads the 
   // l3e-invoice-096 (jpeg150): "Sample Consulting LIC" ("LLC" misread) above "307 Commerce Pkwy, Suite 340": no business
   // evidence, so the model's address span on the vendor's own street was kept and masked. l3e-invoice-051 (skew): the
   // street was read ABOVE the vendor line.
-  it('a vendor street under "... Consulting LIC  EIN 98-..." is kept', async () => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no header keep, so the vendor street is masked (keep-list loss accepted).
+  it('a vendor street under "... Consulting LIC  EIN 98-..." is masked', async () => {
     const t = 'Sample Consulting LIC EIN 98-4547351\n307 Commerce Pkwy, Suite 340\nInvoice INV-4526  Date 2026-08-25\nAmount due $120.00\n';
     const r = await runWith(t, [['address', '307 Commerce Pkwy, Suite 340']], 'invoice');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('307 Commerce Pkwy');
+    expect(r.text).not.toContain('307 Commerce Pkwy');
   });
   // Case 2 (street read ABOVE the vendor line) is NOT exempted: Tier 2 r1 of lib#143 reproduced escapes through every
   // first-line exemption tried (generic business words, right-column vendors, 'Lic'). Over-masking a vendor street

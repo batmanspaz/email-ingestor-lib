@@ -60,11 +60,12 @@ describe('L3.1 postFilterSpans: the model may only ADD masks, and only on the ri
     const spans = [at(text, '98-7654321', 'ssn'), at(text, '1234567893', 'medical_id'), at(text, '64,210', 'agi'), at(text, '98-1234567', 'bank_account')];
     expect(postFilterSpans(text, spans)).toEqual([]);
   });
-  it('keeps the merchant/provider header: name and street on the first two lines are not masked', async () => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no business-header keep; the merchant street is masked too (over-masking is fine).
+  it('masks every model-reported street, the merchant header street included (a name with no number is not a street)', async () => {
     const { postFilterSpans } = await pipe();
     const text = 'EXAMPLE HARDWARE #0412\n500 Market Ave, Springfield, IL 62701\nTel (217) 555-0134\nShip to: Pat Example, 77 Sample Ave, Salem, MA 01970';
     const spans = [at(text, 'EXAMPLE HARDWARE', 'address'), at(text, '500 Market Ave', 'address'), at(text, '77 Sample Ave', 'address')];
-    expect(postFilterSpans(text, spans).map((s) => slice(text, s))).toEqual(['77 Sample Ave']);
+    expect(postFilterSpans(text, spans).map((s) => slice(text, s))).toEqual(['500 Market Ave', '77 Sample Ave']);
   });
   it('passes real private spans through untouched (SSN, card, medical id, diagnosis, person street)', async () => {
     const { postFilterSpans } = await pipe();

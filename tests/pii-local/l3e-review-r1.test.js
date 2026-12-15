@@ -59,10 +59,11 @@ describe('r1 #2 (F5): a line-3 street is kept only under a positive business lin
     ['a Tel line', 'PLACEHOLDER CAFE #8166\nTel (217) 555-0105\n918 Market Ave, Salem, MA 01970\n'],
     ['a store-number line', 'PLACEHOLDER CAFE\nStore #8166\n918 Market Ave, Salem, MA 01970\n'],
     ['a company-suffix line', 'PLACEHOLDER\nSample Goods LLC\n918 Market Ave, Salem, MA 01970\n'],
-  ])('kept under %s', async (_n, t) => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no line-3 header keep; masked under any line (keep-list loss accepted).
+  ])('masked even under %s', async (_n, t) => {
     const r = await run(t, [['address', '918 Market Ave, Salem, MA 01970']]);
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('918 Market Ave');
+    expect(r.text).not.toContain('918 Market Ave');
   });
 });
 

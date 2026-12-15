@@ -92,10 +92,12 @@ describe('F3: a brand glued to an already-masked card is a masked form; a brand 
 });
 
 describe('F4: a bare last 4 is not a card, but the groups of a full card still are', () => {
-  it('a 4-digit card span standing alone is dropped (every occurrence)', async () => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED in part — a last 4 is kept only after an explicit cue ('ending in', 'last 4',
+  // a mask run, 'x1234'); with no cue ('Charged to 5100') it is masked.
+  it('a 4-digit card span is dropped after an explicit cue only', async () => {
     const r = await runWith(`${HEAD}Card ending in 5100\nCharged to 5100 on file\n`, [['card', '5100']], 'order_confirmation');
     expect(r.text).toContain('ending in 5100');
-    expect(r.text).toContain('Charged to 5100');
+    expect(r.text).not.toContain('Charged to 5100');
   });
   it('4-digit spans that are groups of a longer number are kept (masked)', async () => {
     const card = '4111 1111 1111 1234';
@@ -133,10 +135,11 @@ describe('F6: an EIN is business evidence; OCR-misread suffixes are not; a top-l
     expect(r.text).not.toContain('307 Commerce Pkwy');
     expect(hasPersonStreetLine(t)).toBe(true);
   });
-  it.each(['Sample Consulting L1C EIN 98-4547351', 'Example Widgets lnc  EIN 98-4547351'])('"%s" is a business line through its EIN', async (vendor) => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no header keep even under an EIN line; the verifier still reads it as a vendor.
+  it.each(['Sample Consulting L1C EIN 98-4547351', 'Example Widgets lnc  EIN 98-4547351'])('"%s": the model-reported vendor street is masked', async (vendor) => {
     const t = `${vendor}\n307 Commerce Pkwy, Suite 340\nInvoice INV-4526\nAmount due $120.00\n`;
     const r = await runWith(t, [['address', '307 Commerce Pkwy, Suite 340']], 'invoice');
-    expect(r.text).toContain('307 Commerce Pkwy');
+    expect(r.text).not.toContain('307 Commerce Pkwy');
     expect(hasPersonStreetLine(t)).toBe(false);
   });
   it('the verifier still holds a top-line street over a vendor line (no first-line exemption, lib#143 T2 r1)', () => {

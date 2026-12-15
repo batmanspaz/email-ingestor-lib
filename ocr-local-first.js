@@ -14,7 +14,7 @@
  *     A shadow call made while the ocr.js guard is active (process flag enforce, or opts.piiMode enforce) takes the
  *     enforce path: the seam never sends pixels while the guard says enforce.
  *
- * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms, business header lines,
+ * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms, cued last 4s,
  * EINs / NPIs / this year's AGI, and trims addresses to the street line.
  */
 import { COUNT_KEYS, COUNT_KEY_OF, maskFor } from './pii-rules.js';
@@ -53,20 +53,7 @@ const MASKED_FORM = /^[*X•#][*X•# -]*[*X•#][ -]?\d{0,4}$/; // two or more 
 // #2945 L3e F3: a card brand OCR glued (or spaced) to an already-masked card ('VISA************1881', 'AMEX •••• 0005')
 const CARD_BRAND = /^(?:visa|amex|american[ \t]+express|master[ \t]?card|mc|discover|disc|diners(?:[ \t]+club)?|jcb|unionpay)[ \t.:-]*/i;
 const MASK_TOKEN = /\[REDACTED-[A-Z-]*\]/g;
-const PERSON_LABEL = /(?:ship(?:ped)?|bill(?:ed)?|deliver(?:ed|y)?|sold|mail)\s+to\b|\b(?:patient|customer|recipient|member|home)\s*(?:name|address)?\s*:|\battn\b|\bname\s*:/i;
-// #2945 L3e F6: an EIN in the header is a business's. r2: OCR-misread 'LLC' / 'Inc' ('LIC', 'L1C', 'lnc') are NOT evidence
-// ('Driver Lic.' / 'Driver Lic, CA' above a street escaped through them); a misread vendor street is masked, as on base.
-const BUSINESS = /(?<![A-Za-z])(?:llc|inc|f?ein|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])|#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/i;
-// F5: positive business evidence on the line right above a third-line street (its first column only). A company suffix
-// counts only where a company name ends ('Sample Goods LLC', 'Example Inc., EIN ...'), never mid-line ('Total inc tax').
-const COMPANY_SUFFIX_END = String.raw`(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|ltd|llp|pllc)\.?(?=[ \t]*(?:$|,|f?ein\b))|(?<![A-Za-z])f?ein(?![a-z])`;
-const ABOVE_EVIDENCE = new RegExp(String.raw`^(?:tel|phone|ph|fax)\b|(?<![a-z])store\s*#\s?\d+|^#\s?\d+|${COMPANY_SUFFIX_END}`, 'i');
-// r2 (F5): the zone above a third-line street must NAME a business: line 1 carries a company / store word (not just a
-// '#n' or a phone), or the line above is itself a company line. And no line or column in the zone may look like a name.
-const NAMED_BUSINESS = new RegExp(String.raw`(?<![A-Za-z])(?:llc|inc|f?ein|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])`, 'i');
-const COMPANY_LINE = new RegExp(COMPANY_SUFFIX_END, 'i');
-const NAME_SHAPED = /^(?:(?:mr|mrs|ms|mx|dr)\.?\s+)?[A-Za-z][A-Za-z.'-]*(?:,?\s+(?:&\s+)?[A-Za-z][A-Za-z.'-]*){1,4}$/i;
-const COLUMNS = / {2,}|\t/;
+const LAST4_CUE = /(?:(?<![A-Za-z])ending(?:[ \t]+(?:in|with))?|(?<![A-Za-z])last[ \t]*(?:4|four)(?:[ \t]+digits)?)[ \t]*[:#.-]?[ \t]*$|[*X•#]{2,}[ \t-]?$|(?<![A-Za-z])[xX]$/i;
 const STATE_ZIP = /^(?:[A-Za-z .'-]+,?\s+)?[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
 const MAX_SPAN = 512;
 const MAX_SPANS = 2000;
@@ -77,12 +64,6 @@ function lineBounds(text, at) {
   let e = text.indexOf('\n', at);
   if (e < 0) e = text.length;
   return { s, e };
-}
-/** Index (0-based) of the non-empty line holding `at`. */
-function nonEmptyLineIndex(text, at) {
-  let n = 0;
-  for (const line of text.slice(0, lineBounds(text, at).s).split('\n')) if (line.trim()) n += 1;
-  return n;
 }
 /** Split [start,end) into the parts between mask tokens, trimmed. */
 function partsOutsideMasks(t, start, end) {
@@ -115,13 +96,10 @@ function filterPart(t, sp, start, end, out) {
   const value = t.slice(start, end);
   if (MASKED_FORM.test(value)) return; // already masked: a star/X run with at most a last 4
   if (sp.kind === 'card' && MASKED_FORM.test(value.replace(CARD_BRAND, ''))) return; // F3: brand + masked card
-  // F4: four digits or fewer is a last 4, not a card ('ending in 5100') — unless digits sit right next to it, where it
-  // may be one group of a card the model reported in pieces (that stays a card span).
-  // r1 #5: only a plain 1-4 digit value (no OCR-confusable letters), and '.' / '/' count as group separators too.
-  // r2: ANY non-alphanumeric separator counts ('4111|1111', '4111, 1111', '4111*1111'): a digit within three of them is a
-  // neighbouring group. A last 4 is dropped only when no digit sits that close on either side.
-  if (sp.kind === 'card' && /^\d{1,4}$/.test(value) && !/\d[^0-9A-Za-z]{0,3}$/.test(t.slice(Math.max(0, start - 4), start))
-    && !/^[^0-9A-Za-z]{0,3}\d/.test(t.slice(end, end + 4))) return;
+  // F4: four digits or fewer is a last 4, not a card — but ONLY after an explicit cue right before it on its line:
+  // 'ending in' / 'ending with', 'last 4' / 'last four (digits)', a run of 2+ mask characters ('****', '••••', 'XXXX'), or
+  // an 'x' glued to it ('x5100'). lib#143 T2 r3 (Paul): no distance-to-neighbour guess; without a cue it is masked.
+  if (sp.kind === 'card' && /^\d{1,4}$/.test(value) && LAST4_CUE.test(t.slice(lineBounds(t, start).s, start))) return;
   const { s: ls } = lineBounds(t, start);
   const before = t.slice(ls, start);
   // keep-list, for the labelled value ITSELF only: an EIN after its label, an NPI after its label, this year's AGI
@@ -140,39 +118,10 @@ function filterPart(t, sp, start, end, out) {
     while (y > x && /\s/.test(t[y - 1])) y -= 1;
     const part = t.slice(x, y);
     if (!part || !/\d/.test(part) || STATE_ZIP.test(part)) continue;
-    // the business's own header (first two non-empty lines with business evidence above or on them) stays. F5: a street
-    // on the THIRD line stays only when the line right above is itself positive business evidence in its first column
-    // (a Tel/phone line, a store number, a company suffix or EIN); never merely because that line is not a name.
-    // r2: and only for a street in the FIRST column of its line (a right-hand column is the customer's block).
-    const li = nonEmptyLineIndex(t, x);
-    const pls = lineBounds(t, x).s;
-    if (li < 3 && !PERSON_LABEL.test(t.slice(0, x)) && !COLUMNS.test(t.slice(pls, x).trimStart())) {
-      const upto = t.slice(0, lineBounds(t, x).e);
-      if (li < 2 && BUSINESS.test(upto.slice(0, x - 0).replace(part, ''))) continue;
-      if (li === 2 && businessZone(t.slice(0, pls))) continue;
-    }
+    // lib#143 T2 r3 (Paul, 2026-12-14): no business-header "keep" of any kind. A street the model reports is masked,
+    // wherever it sits; over-masking a vendor's own street costs keep %, never privacy.
     out.push({ ...sp, start: x, end: y });
   }
-}
-
-/**
- * r2 (F5): the two non-empty lines above a third-line street are a business header — the line right above shows business
- * evidence in its first column, line 1 or that line names a business, and no line or column without evidence looks like
- * a person's name ('Taylor Example' / 'Phone ...' / street is a person's header).
- */
-function businessZone(zoneText) {
-  const lines = zoneText.split('\n').map((l) => l.trim()).filter(Boolean);
-  if (lines.length !== 2) return false;
-  const aboveFirst = lines[1].split(COLUMNS)[0].trim();
-  if (!ABOVE_EVIDENCE.test(aboveFirst)) return false;
-  if (!NAMED_BUSINESS.test(lines[0]) && !COMPANY_LINE.test(aboveFirst)) return false;
-  for (const l of lines) {
-    for (const seg of l.split(COLUMNS).map((x) => x.trim()).filter(Boolean)) {
-      if (NAMED_BUSINESS.test(seg) || ABOVE_EVIDENCE.test(seg)) continue;
-      if (NAME_SHAPED.test(seg)) return false;
-    }
-  }
-  return true;
 }
 
 /** Mask for a model span: last 4 only when the value has the full shape of its kind. */

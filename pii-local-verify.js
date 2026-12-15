@@ -330,7 +330,7 @@ const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?
 // ('Checked In'), so this counts only on or right under a person label, and only where a street line ends. Case-sensitive
 // on purpose: a lowercase 'in' is never a misread 'Ln'.
 const cs = (w) => w.split('').map((c) => (/l/i.test(c) ? '[I1|]' : /[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join('');
-const CONFUSED_STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'|-]+\\s+){1,6}(?:${SUFFIXES.filter((w) => w.includes('l')).map(cs).join('|')})(?![A-Za-z0-9])(?=\\.?[ \\t]*(?:[,#]|$)|\\.?[ \\t]+(?:${['apt', 'apartment', 'unit', 'suite', 'ste', 'fl', 'floor', 'rm', 'room', 'bldg', 'n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'north', 'south', 'east', 'west'].map(cs).join('|')})(?![A-Za-z]))`);
+const CONFUSED_STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'|-]+\\s+){1,6}(?:${SUFFIXES.filter((w) => w.includes('l')).map(cs).join('|')})(?![A-Za-z0-9])(?=\\.?[ \\t]*(?:[,#;]|$)|[ \\t]+[A-Z][A-Za-z.'-]*(?:[ \\t]+[A-Z][A-Za-z.'-]*){0,2}[ \\t]*(?:,|[ \\t][A-Z]{2}[ \\t]+\\d{5})|\\.?[ \\t]+(?:${['apt', 'apartment', 'unit', 'suite', 'ste', 'fl', 'floor', 'rm', 'room', 'bldg', 'n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'north', 'south', 'east', 'west'].map(cs).join('|')})(?![A-Za-z]))`);
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
 // #2945 L3e r2: OCR-misread 'LLC' / 'Inc' ('LIC', 'L1C', 'lnc') are NOT evidence here: 'Driver Lic.' / 'Driver Lic, CA'
 // above a street escaped through them. D10 stays exactly as strict as base b2f1da0 (a misread vendor line holds).
@@ -376,18 +376,29 @@ const NAME_LIKE = /^(?:(?:mr|mrs|ms|dr)\.?\s+)?[A-Za-z][A-Za-z.'-]*(?:\s+(?:&\s+
 const COMMA_NAME = /^[A-Za-z][A-Za-z'-]+,\s*[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?$/; // 'Example, Taylor'
 const nameLike = (x) => NAME_LIKE.test(x) || PERSON_NAME.test(x) || COMMA_NAME.test(x);
 /**
- * Lines above a header-zone street: some line (or column) shows business evidence, and NO line or column without
- * evidence is name-like (#2945 L3e r2: a name anywhere in the zone makes it a person's header, whatever sits under it).
+ * Lines above a header-zone street. BOTH must hold (lib#143 T2 r3: at least as strict as base b2f1da0):
+ *  - base: walking up whole lines, a business line comes before any name-like line ('TAYLOR  EXAMPLE' is a name);
+ *  - r2: no column of any line without evidence is name-like.
  */
 function headerEvidence(above) {
-  let evidence = false;
+  return baseHeaderEvidence(above) && !nameColumnAbove(above);
+}
+function baseHeaderEvidence(above) {
+  for (let k = above.length - 1; k >= 0; k--) {
+    const l = above[k];
+    if (BUSINESS.test(l) || WEAK_BUSINESS.test(l)) return true;
+    if (nameLike(l)) return false;
+  }
+  return false;
+}
+function nameColumnAbove(above) {
   for (const l of above) {
     for (const seg of l.split(/ {2,}|\t/).map((x) => x.trim()).filter(Boolean)) {
-      if (BUSINESS.test(seg) || WEAK_BUSINESS.test(seg)) { evidence = true; continue; }
-      if (nameLike(seg)) return false;
+      if (BUSINESS.test(seg) || WEAK_BUSINESS.test(seg)) continue;
+      if (nameLike(seg)) return true;
     }
   }
-  return evidence;
+  return false;
 }
 
 // ── default tesseract (re-reads the ORIGINAL bytes, locally, network denied) ────────────────────────

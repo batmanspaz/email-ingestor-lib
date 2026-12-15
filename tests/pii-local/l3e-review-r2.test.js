@@ -50,7 +50,7 @@ describe('r2 #1/#4 (F5): a line-3 street under a phone / fax / #n / store# / inc
   });
 });
 
-describe('r2 F5 guards: the post-filter itself keeps the model mask on a right-column street; real store headers stay', () => {
+describe('r2 F5 guards: the post-filter itself keeps the model mask on a right-column street; store-header streets are masked too (r3)', () => {
   it.each([
     ['line 2, right column under a company line', 'Sample Goods LLC        Taylor Example\n100 Commerce Pkwy       918 Elm Ln\n'],
     ['line 3, right column', 'SAMPLE GOODS LLC\nStore #12               Taylor Example\n100 Commerce Pkwy          918 Elm Ln\n'],
@@ -63,10 +63,11 @@ describe('r2 F5 guards: the post-filter itself keeps the model mask on a right-c
     ['store / Phone / street', 'SAMPLE STORE\nPhone (217) 555-0199\n918 Market Ave, Salem, MA 01970\n'],
     ['cafe #n / Tel / street', 'PLACEHOLDER CAFE #8166\nTel (217) 555-0105\n918 Market Ave, Salem, MA 01970\n'],
     ['word / company line / street', 'PLACEHOLDER\nSample Goods LLC\n918 Market Ave, Salem, MA 01970\n'],
-  ])('kept: %s', async (_n, t) => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no header keep; real store headers' streets are masked too.
+  ])('masked (no keep): %s', async (_n, t) => {
     const r = await run(t, byText([['address', '918 Market Ave']]));
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('918 Market Ave');
+    expect(r.text).not.toContain('918 Market Ave');
   });
   it('a street on line 4 under store / name / phone is masked', async () => {
     noEscape(await run('SAMPLE STORE #12\nTaylor Example\nPhone (217) 555-0199\n918 Elm Ln\n', byText([['address', '918 Elm Ln']])), '918 Elm Ln');
