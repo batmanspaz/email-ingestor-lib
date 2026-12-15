@@ -94,9 +94,10 @@ describe('F3: a brand glued to an already-masked card is a masked form; a brand 
 describe('F4: a bare last 4 is not a card, but the groups of a full card still are', () => {
   // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED in part — a last 4 is kept only after an explicit cue ('ending in', 'last 4',
   // a mask run, 'x1234'); with no cue ('Charged to 5100') it is masked.
-  it('a 4-digit card span is dropped after an explicit cue only', async () => {
+  // lib#143 extra review @ 52e453b (Paul, fail closed): FLIPPED — no last-4 drop (as base b2f1da0); every model card span is masked.
+  it('a 4-digit card span is masked everywhere, after a cue too', async () => {
     const r = await runWith(`${HEAD}Card ending in 5100\nCharged to 5100 on file\n`, [['card', '5100']], 'order_confirmation');
-    expect(r.text).toContain('ending in 5100');
+    expect(r.text).not.toContain('ending in 5100');
     expect(r.text).not.toContain('Charged to 5100');
   });
   it('4-digit spans that are groups of a longer number are kept (masked)', async () => {

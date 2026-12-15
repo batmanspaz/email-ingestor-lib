@@ -14,7 +14,7 @@
  *     A shadow call made while the ocr.js guard is active (process flag enforce, or opts.piiMode enforce) takes the
  *     enforce path: the seam never sends pixels while the guard says enforce.
  *
- * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms, cued last 4s,
+ * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms,
  * EINs / NPIs / this year's AGI, and trims addresses to the street line.
  */
 import { COUNT_KEYS, COUNT_KEY_OF, maskFor } from './pii-rules.js';
@@ -53,7 +53,6 @@ const MASKED_FORM = /^[*X•#][*X•# -]*[*X•#][ -]?\d{0,4}$/; // two or more 
 // #2945 L3e F3: a card brand OCR glued (or spaced) to an already-masked card ('VISA************1881', 'AMEX •••• 0005')
 const CARD_BRAND = /^(?:visa|amex|american[ \t]+express|master[ \t]?card|mc|discover|disc|diners(?:[ \t]+club)?|jcb|unionpay)[ \t.:-]*/i;
 const MASK_TOKEN = /\[REDACTED-[A-Z-]*\]/g;
-const LAST4_CUE = /(?:(?<![A-Za-z])ending(?:[ \t]+(?:in|with))?|(?<![A-Za-z])last[ \t]*(?:4|four)(?:[ \t]+digits)?)[ \t]*[:#.-]?[ \t]*$|[*X•#]{2,}[ \t-]?$|(?<![A-Za-z])[xX]$/i;
 const STATE_ZIP = /^(?:[A-Za-z .'-]+,?\s+)?[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
 const MAX_SPAN = 512;
 const MAX_SPANS = 2000;
@@ -96,10 +95,6 @@ function filterPart(t, sp, start, end, out) {
   const value = t.slice(start, end);
   if (MASKED_FORM.test(value)) return; // already masked: a star/X run with at most a last 4
   if (sp.kind === 'card' && MASKED_FORM.test(value.replace(CARD_BRAND, ''))) return; // F3: brand + masked card
-  // F4: four digits or fewer is a last 4, not a card — but ONLY after an explicit cue right before it on its line:
-  // 'ending in' / 'ending with', 'last 4' / 'last four (digits)', a run of 2+ mask characters ('****', '••••', 'XXXX'), or
-  // an 'x' glued to it ('x5100'). lib#143 T2 r3 (Paul): no distance-to-neighbour guess; without a cue it is masked.
-  if (sp.kind === 'card' && /^\d{1,4}$/.test(value) && LAST4_CUE.test(t.slice(lineBounds(t, start).s, start))) return;
   const { s: ls } = lineBounds(t, start);
   const before = t.slice(ls, start);
   // keep-list, for the labelled value ITSELF only: an EIN after its label, an NPI after its label, this year's AGI

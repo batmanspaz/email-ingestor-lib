@@ -125,9 +125,10 @@ describe('r2 #5 (F4): a full card OCR split with any separator stays a card when
     noEscape(r, pan);
     if (r.ok) expect(r.text).not.toContain('4111');
   });
-  it('"ending in 5100" still keeps its last 4', async () => {
+  // lib#143 extra review @ 52e453b (Paul, fail closed): FLIPPED — no last-4 drop (as base b2f1da0); every model card span is masked.
+  it('"ending in 5100" is masked (no last-4 drop)', async () => {
     const r = await run('SAMPLE GROCERY #1234\nPayment: MASTERCARD ending in 5100\n', byText([['card', '5100']]), 'order_confirmation');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('ending in 5100');
+    expect(r.text).not.toContain('ending in 5100');
   });
 });

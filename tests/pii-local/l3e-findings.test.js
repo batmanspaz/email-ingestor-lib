@@ -77,10 +77,11 @@ describe('L3e-F3 (keep list): a model card span on an already-masked card glued 
 describe('L3e-F4 (keep list): a bare last 4 reported as a card is masked everywhere', () => {
   // l3e-order_confirmation-007: the model reported "5100" (from "MASTERCARD ending in 5100") as a card; the client masks
   // every occurrence, the mask has no last 4, and the "ending in" value the ledger needs is gone.
-  it('a card span of four digits or fewer is not a card', async () => {
+  // lib#143 extra review @ 52e453b (Paul, fail closed): FLIPPED — no last-4 drop (as base b2f1da0); every model card span is masked.
+  it('a card span of four digits or fewer is masked like any card span', async () => {
     const r = await runWith(`${HEAD}Payment method: MASTERCARD ending in 5100\n`, [['card', '5100']], 'order_confirmation');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('ending in 5100');
+    expect(r.text).not.toContain('ending in 5100');
   });
 });
 

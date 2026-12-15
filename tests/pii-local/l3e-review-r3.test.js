@@ -63,15 +63,16 @@ describe('r3 #3 (F4): card groups far apart or split by a letter stay card spans
       expect(r.text).not.toContain('1111');
     }
   });
+  // lib#143 extra review @ 52e453b (Paul, fail closed): FLIPPED — no last-4 drop (as base b2f1da0); every model card span is masked.
   it.each([
     ['ending in', 'Payment: MASTERCARD ending in 5100\n', 'ending in 5100'],
     ['last 4', 'Card last 4: 5100\n', 'last 4: 5100'],
     ['mask run', 'VISA **** 5100\n', '**** 5100'],
     ['x1234', 'VISA x5100\n', 'x5100'],
-  ])('a last 4 after an explicit cue (%s) is kept', async (_n, line, kept) => {
+  ])('a last 4 after a cue (%s) is masked too (no last-4 drop)', async (_n, line, kept) => {
     const r = await run(`SAMPLE GROCERY #1234\n${line}`, byText([['card', '5100']]), 'order_confirmation');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain(kept);
+    expect(r.text).not.toContain(kept);
   });
 });
 

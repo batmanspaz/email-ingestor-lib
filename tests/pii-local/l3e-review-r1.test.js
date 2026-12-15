@@ -98,9 +98,10 @@ describe('r1 #5 (F4): only a plain 1-4 digit value is a last 4', () => {
     const r = await pipe(Buffer.from('synthetic'), { kind: 'image' });
     expect(r.text).not.toMatch(/4111[./]/);
   });
-  it('"ending in 5100" still keeps its last 4', async () => {
+  // lib#143 extra review @ 52e453b (Paul, fail closed): FLIPPED — no last-4 drop (as base b2f1da0); every model card span is masked.
+  it('"ending in 5100" is masked (no last-4 drop)', async () => {
     const r = await run('SAMPLE GROCERY #1234\nPayment: MASTERCARD ending in 5100\n', [['card', '5100']], 'order_confirmation');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('ending in 5100');
+    expect(r.text).not.toContain('ending in 5100');
   });
 });
