@@ -385,3 +385,6 @@ async function main(argv) {
   process.stdout.write(`wrote ${corpus.length} synthetic documents to ${out}\n`);
 }
 if (import.meta.url === `file://${process.argv[1]}`) main(process.argv.slice(2)).catch((e) => { process.stderr.write(`${e.message}\n`); process.exit(1); });
+
+// ── building blocks for derived generators (#2945 L3e: synthetic-docs-l3e.mjs). Additive: nothing above changes. ──
+export const internals = Object.freeze({ rng, makeValues, assemble, fmtCard, money, isoDate, maskFor, COUNT_KEY, MERCHANTS, ITEMS, CITIES, CLINICS });
