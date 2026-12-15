@@ -148,8 +148,8 @@ const CONFUSED_SUFFIX = [...CLEAR_SUFFIX, ...WORD_SUFFIX].filter((w) => /l/i.tes
   .map((w) => w.split('').map((c) => (/l/i.test(c) ? '[I1|]' : /[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join(''))
   .join('|');
 const STREET_END = String.raw`(?=\.?[ \t]*(?:[,\n#]|$)|\.?[ \t]+(?:${['Apt', 'Apartment', 'Unit', 'Suite', 'Ste', 'Fl', 'Floor', 'Rm', 'Room', 'Bldg', 'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'North', 'South', 'East', 'West'].map(ci).join('|')})(?![A-Za-z]))`;
-/** STREET_RE_SOURCE plus the OCR-confused suffixes: for the label-anchored person street pass (3f) only. */
-const PERSON_STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'|-]+[ \t]+){0,6}(?:${STREET_SUFFIX}|(?:${CONFUSED_SUFFIX})${STREET_END})(?![A-Za-z0-9])\.?${DIRECTIONAL}${UNIT}`;
+/** A street whose suffix is ONLY an OCR-confused one: for the label-anchored person street pass (3f) only. */
+const CONFUSED_STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'|-]+[ \t]+){0,6}(?:${CONFUSED_SUFFIX})${STREET_END}(?![A-Za-z0-9])\.?${DIRECTIONAL}${UNIT}`;
 
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
 
@@ -554,15 +554,15 @@ export function detectPii(text, opts = {}) {
     for (let k = 0; k < 4 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0)); // label line + 3 (label / name / c/o / street)
     if (end < 0) end = s.length;
     const slice = s.slice(p, end);
-    // #2945 L3e r1: a clear-suffix street first; the OCR-confused suffixes (F2) only when no clear one was claimed, so a
-    // false 'Tower 1N' / 'Bags In' never takes the label's one claim from the real street under it.
-    for (const src of [STREET_RE_SOURCE, PERSON_STREET_RE_SOURCE]) {
+    // #2945 L3e r2: two INDEPENDENT claims — the first clear-suffix street AND the first OCR-confused-suffix street (F2).
+    // Neither pass can take the other's claim: a vendor's clear street under the label never shields a person's misread
+    // one ('5214 Testing In' then 'Sold by: ... 100 Commerce Pkwy'), and a false 'Tower 1N' never shields the real
+    // street. Over-masking a vendor street or a 'Tower 1N' costs keep %, never privacy.
+    for (const src of [STREET_RE_SOURCE, CONFUSED_STREET_RE_SOURCE]) {
       const re = new RegExp(src, 'g');
-      let done = false;
       for (let m = re.exec(slice); m; m = re.exec(slice)) {
-        if (claim('address', p + m.index, p + m.index + m[0].length)) { done = true; break; } // retry past an overlapping claim
+        if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
       }
-      if (done) break;
     }
   }
 

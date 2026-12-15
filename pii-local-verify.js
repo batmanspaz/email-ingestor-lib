@@ -332,11 +332,12 @@ const STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?
 const cs = (w) => w.split('').map((c) => (/l/i.test(c) ? '[I1|]' : /[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join('');
 const CONFUSED_STREETLINE = new RegExp(`(?<![0-9A-Za-z])\\d{1,6}(?:-\\d{1,4}|-?[A-Za-z])?\\s+(?:[A-Za-z0-9.'|-]+\\s+){1,6}(?:${SUFFIXES.filter((w) => w.includes('l')).map(cs).join('|')})(?![A-Za-z0-9])(?=\\.?[ \\t]*(?:[,#]|$)|\\.?[ \\t]+(?:${['apt', 'apartment', 'unit', 'suite', 'ste', 'fl', 'floor', 'rm', 'room', 'bldg', 'n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'north', 'south', 'east', 'west'].map(cs).join('|')})(?![A-Za-z]))`);
 // Business evidence: a company word or a seller label. Weak signals ('#123', a URL, 'Phone') are not evidence.
-// #2945 L3e F6: also 'LLC' / 'Inc' as OCR misreads them ('LIC', 'L1C', 'IIC', 'lnc', '1nc'), never touching a digit and
-// only where a company suffix ends (line / column end, punctuation, or an EIN next): 'Driver Lic on file' is not a company
-const BUSINESS = /(?<![A-Za-z0-9])(?:[lI|][l1I|]c|1[lI|]c|[il|1]nc)(?=\s*(?:$|[,.]|\s{2}|f?ein\b))|(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
+// #2945 L3e r2: OCR-misread 'LLC' / 'Inc' ('LIC', 'L1C', 'lnc') are NOT evidence here: 'Driver Lic.' / 'Driver Lic, CA'
+// above a street escaped through them. D10 stays exactly as strict as base b2f1da0 (a misread vendor line holds).
+const BUSINESS = /(?<![A-Za-z])(?:llc|l\.l\.c|inc|corp|corporation|co(?!\s+\d{5})|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|partners|medical|dental|health|insurance|services|f?ein|sold\s+by|remit\s+to|seller|merchant|return\s+to|pay\s+to)(?![a-z])/i;
 // a person label is a label ('Patient:', 'Customer name'), not a word in a title ('Patient Statement')
-const PERSON = /(?<![a-z])(?:ship(?:ped)?\s+to|bill(?:ed)?\s+to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:)/i;
+// #2945 L3e r2: also the address labels the rules (3f) anchor on ('Shipping address:', 'Home address', 'Mailing address')
+const PERSON = /(?<![a-z])(?:ship(?:ped|ping)?\s*to|bill(?:ed|ing)?\s*to|deliver(?:ed|y)?\s+to|sold\s+to|mail\s+to|attn|(?:patient|customer|recipient|member)\s*(?:name|address)?\s*:|name\s*:|(?:shipping|billing|home|mailing|residential|residence|insured'?s?)\s+address)/i;
 const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
 
 /**
@@ -361,9 +362,10 @@ export function hasPersonStreetLine(text) {
       if (person) return true;
       const prev = si > 0 ? segs[si - 1] : li > 0 ? lines[li - 1] : '';
       if (BUSINESS.test(prev)) continue;
-      // Header zone (the first three lines): business evidence anywhere above — store numbers, phones and URLs count
-      // here — as long as no name-like line sits between it and the street. A top line with no evidence is a name.
-      if (li <= 2 && headerEvidence([...lines.slice(0, li), ...segs.slice(0, si)])) continue;
+      // Header zone (the first three lines, first column only): business evidence above — store numbers, phones and URLs
+      // count here — and no name-like line or column anywhere above it in the zone (#2945 L3e r2: 'Taylor Example' /
+      // 'Tel ...' / street is a person's header). A top line with no evidence is a name.
+      if (li <= 2 && si === 0 && headerEvidence(lines.slice(0, li))) continue;
       return true;
     }
   }
@@ -371,14 +373,21 @@ export function hasPersonStreetLine(text) {
 }
 const WEAK_BUSINESS = /#\s?\d+|www\.|\.com\b|(?<![a-z])(?:tel|phone|fax)(?![a-z])/i;
 const NAME_LIKE = /^(?:(?:mr|mrs|ms|dr)\.?\s+)?[A-Za-z][A-Za-z.'-]*(?:\s+(?:&\s+)?[A-Za-z][A-Za-z.'-]*){1,3}$/i;
-/** Lines above a header-zone street: walking up, a business line comes before any name-like line. */
+const COMMA_NAME = /^[A-Za-z][A-Za-z'-]+,\s*[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?$/; // 'Example, Taylor'
+const nameLike = (x) => NAME_LIKE.test(x) || PERSON_NAME.test(x) || COMMA_NAME.test(x);
+/**
+ * Lines above a header-zone street: some line (or column) shows business evidence, and NO line or column without
+ * evidence is name-like (#2945 L3e r2: a name anywhere in the zone makes it a person's header, whatever sits under it).
+ */
 function headerEvidence(above) {
-  for (let k = above.length - 1; k >= 0; k--) {
-    const l = above[k];
-    if (BUSINESS.test(l) || WEAK_BUSINESS.test(l)) return true;
-    if (NAME_LIKE.test(l) || PERSON_NAME.test(l)) return false;
+  let evidence = false;
+  for (const l of above) {
+    for (const seg of l.split(/ {2,}|\t/).map((x) => x.trim()).filter(Boolean)) {
+      if (BUSINESS.test(seg) || WEAK_BUSINESS.test(seg)) { evidence = true; continue; }
+      if (nameLike(seg)) return false;
+    }
   }
-  return false;
+  return evidence;
 }
 
 // ── default tesseract (re-reads the ORIGINAL bytes, locally, network denied) ────────────────────────

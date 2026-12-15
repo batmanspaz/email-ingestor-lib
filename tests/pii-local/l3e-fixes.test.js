@@ -123,8 +123,17 @@ describe('F5: the header zone is three lines, and a name line breaks it', () => 
   });
 });
 
-describe('F6: OCR-misread business suffixes are business evidence; a top-line street needs a business line under it', () => {
-  it.each(['Sample Consulting L1C', 'Sample Consulting IIC', 'Example Widgets lnc', 'Example Widgets 1nc'])('"%s" is a business line', async (vendor) => {
+describe('F6: an EIN is business evidence; OCR-misread suffixes are not; a top-line street needs a business line under it', () => {
+  // lib#143 T2 r2 #2: the OCR-confused LLC/Inc forms were reverted from BOTH the post-filter and the verifier ('Driver Lic.'
+  // / 'Driver Lic, CA' above a person's street escaped through them). A misread vendor line with no EIN is masked (keep %
+  // only), exactly as on base b2f1da0; the bench case ('... LIC EIN 98-...') is still kept through its EIN.
+  it.each(['Sample Consulting L1C', 'Sample Consulting IIC', 'Example Widgets lnc', 'Example Widgets 1nc'])('"%s" alone is not evidence: the street is masked', async (vendor) => {
+    const t = `${vendor}\n307 Commerce Pkwy, Suite 340\nInvoice INV-4526\nAmount due $120.00\n`;
+    const r = await runWith(t, [['address', '307 Commerce Pkwy, Suite 340']], 'invoice');
+    expect(r.text).not.toContain('307 Commerce Pkwy');
+    expect(hasPersonStreetLine(t)).toBe(true);
+  });
+  it.each(['Sample Consulting L1C EIN 98-4547351', 'Example Widgets lnc  EIN 98-4547351'])('"%s" is a business line through its EIN', async (vendor) => {
     const t = `${vendor}\n307 Commerce Pkwy, Suite 340\nInvoice INV-4526\nAmount due $120.00\n`;
     const r = await runWith(t, [['address', '307 Commerce Pkwy, Suite 340']], 'invoice');
     expect(r.text).toContain('307 Commerce Pkwy');

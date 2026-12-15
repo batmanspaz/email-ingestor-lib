@@ -3,7 +3,7 @@
 // rules (maskText) -> model span -> postFilterSpans -> mask -> verifyRedactedText (D10). A case passes when the street /
 // card is masked OR the page is held; it fails only when the page goes out with the value readable. SYNTHETIC values only.
 import { describe, it, expect } from 'vitest';
-import { createLocalPipeline } from '../../ocr-local-first.js';
+import { createLocalPipeline, postFilterSpans } from '../../ocr-local-first.js';
 import { maskText } from '../../pii-rules.js';
 import { verifyRedactedText, hasPersonStreetLine } from '../../pii-local-verify.js';
 
@@ -47,6 +47,29 @@ describe('r2 #1/#4 (F5): a line-3 street under a phone / fax / #n / store# / inc
     expect(hasPersonStreetLine('Taylor Example\nTel (217) 555-0105\n918 Elm Ln\nSalem, MA 01970\n')).toBe(true);
     expect(hasPersonStreetLine('Taylor Example\nPhone (217) 555-0199\n918 Elm Ln\n')).toBe(true);
     expect(hasPersonStreetLine('Taylor Example\n#12345\n918 Elm Ln\n')).toBe(true);
+  });
+});
+
+describe('r2 F5 guards: the post-filter itself keeps the model mask on a right-column street; real store headers stay', () => {
+  it.each([
+    ['line 2, right column under a company line', 'Sample Goods LLC        Taylor Example\n100 Commerce Pkwy       918 Elm Ln\n'],
+    ['line 3, right column', 'SAMPLE GOODS LLC\nStore #12               Taylor Example\n100 Commerce Pkwy          918 Elm Ln\n'],
+    ['line 3 under a phone line with a name column', 'PLACEHOLDER CAFE #8166\nTel (217) 555-0105    Taylor Example\n918 Elm Ln\n'],
+  ])('%s: the span survives', (_n, t) => {
+    const i = t.indexOf('918 Elm Ln');
+    expect(postFilterSpans(t, [{ kind: 'address', start: i, end: i + 10 }])).toHaveLength(1);
+  });
+  it.each([
+    ['store / Phone / street', 'SAMPLE STORE\nPhone (217) 555-0199\n918 Market Ave, Salem, MA 01970\n'],
+    ['cafe #n / Tel / street', 'PLACEHOLDER CAFE #8166\nTel (217) 555-0105\n918 Market Ave, Salem, MA 01970\n'],
+    ['word / company line / street', 'PLACEHOLDER\nSample Goods LLC\n918 Market Ave, Salem, MA 01970\n'],
+  ])('kept: %s', async (_n, t) => {
+    const r = await run(t, byText([['address', '918 Market Ave']]));
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('918 Market Ave');
+  });
+  it('a street on line 4 under store / name / phone is masked', async () => {
+    noEscape(await run('SAMPLE STORE #12\nTaylor Example\nPhone (217) 555-0199\n918 Elm Ln\n', byText([['address', '918 Elm Ln']])), '918 Elm Ln');
   });
 });
 
