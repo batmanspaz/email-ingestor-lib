@@ -224,6 +224,15 @@ export async function poll(config, handler) {
       if (!ring.has(id)) { ring.add(id); ringList.push(id); handledCount++; }
       delete failures[id]; // every ring path clears the count; no orphans in state
     };
+    // #3858 P2 ("Not junk"): a SPAM/TRASH id is screened (never handled) but NOT added to the durable ring, so the
+    // same message is handled once if it later leaves Spam/Trash (getHistory now lists labelRemoved SPAM/TRASH).
+    // It still counts as handled for THIS run's watermark, or a truncated window holding Spam would never advance.
+    const screenedThisRun = new Set();
+    const screenNoRing = (id) => {
+      if (!screenedThisRun.has(id)) { screenedThisRun.add(id); handledCount++; }
+      delete failures[id];
+    };
+    const doneThisRun = (id) => ring.has(id) || screenedThisRun.has(id);
 
     // Durable per-message failure counts (declared above ringAdd, which clears
     // them). A message that fails deterministically — malformed MIME, a handler
@@ -330,7 +339,7 @@ export async function poll(config, handler) {
         let watermark = null;
         let lowestUnhandled = null;
         for (const rec of order) {
-          if (byRecord.get(rec).every((id) => ring.has(id))) {
+          if (byRecord.get(rec).every(doneThisRun)) {
             if (lowestUnhandled === null) watermark = rec;
           } else if (lowestUnhandled === null || BigInt(rec) < BigInt(lowestUnhandled)) {
             lowestUnhandled = rec;
@@ -398,19 +407,26 @@ export async function poll(config, handler) {
 
         // getHistory no longer filters by INBOX label (a current-state filter
         // hid triage-archived mail from producers entirely) — screen the
-        // non-mail classes here instead. Screened ids join the ring so they
-        // are never refetched. Archived-but-real mail IS processed.
+        // non-mail classes here instead. DRAFT (and unopted SENT) ids join the
+        // ring so they are never refetched. SPAM/TRASH ids are screened but NOT
+        // ringed (#3858 P2): if one later leaves Spam/Trash, history lists it
+        // again (labelRemoved) and it is handled exactly once.
+        // Archived-but-real mail IS processed.
         // SENT is screened too unless this account opted in with ingestSent (#2421).
         const labels = meta.labelIds || [];
         const isSent = labels.includes('SENT');
-        if (labels.some(l => l === 'DRAFT' || l === 'SPAM' || l === 'TRASH') || (isSent && !ingestSent)) {
+        const isJunk = labels.some(l => l === 'SPAM' || l === 'TRASH');
+        if (isJunk || labels.includes('DRAFT') || (isSent && !ingestSent)) {
           // Shadow: classify with the same screens the live path uses below, count, then screen as before.
           // (No cross-account Message-ID dedupe here: a message polled in two shadow accounts counts twice.)
           if (isSent && sentShadow && !labels.some(l => l === 'DRAFT' || l === 'SPAM' || l === 'TRASH')) {
             const wouldSkip = isAutomatedMessage(meta) || (!ingestSelfSent && isSelfOnly(meta, selfSet));
             if (wouldSkip) stats.sentShadowWouldSkip++; else stats.sentShadowWouldIngest++;
           }
-          if (!dryRun) ringAdd(id);
+          if (!dryRun) {
+            if (isJunk && !labels.includes('DRAFT')) screenNoRing(id);
+            else ringAdd(id);
+          }
           continue;
         }
 

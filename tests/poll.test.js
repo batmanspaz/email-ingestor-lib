@@ -225,9 +225,12 @@ describe('poll — normal run', () => {
 
     const handled = handler.mock.calls.map(c => c[0].id);
     expect(handled).toEqual(['in1', 'arch1']);
-    // screened ids land in the ring so they are never refetched
-    expect(readStateFile().accounts['a@example.com'].processedIds).toEqual(
-      expect.arrayContaining(['s1', 'sp1', 'in1', 'arch1']));
+    // screened SENT ids land in the ring so they are never refetched. SPAM is screened but deliberately NOT ringed
+    // (#3858 P2, "Not junk"): if it later leaves Spam, history lists it again and it is handled once
+    // (tests/poll-not-junk-3858.test.js). Before #3858 this asserted 'sp1' in the ring, which is the bug itself.
+    const ringNow = readStateFile().accounts['a@example.com'].processedIds;
+    expect(ringNow).toEqual(expect.arrayContaining(['s1', 'in1', 'arch1']));
+    expect(ringNow).not.toContain('sp1');
   });
 
   it('bounds the processed ring', async () => {

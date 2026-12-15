@@ -1,5 +1,5 @@
 /**
- * tasks.db #3858 Phase 0 — RED contract for the "Not junk" blind spot (plan
+ * tasks.db #3858 — contract for the "Not junk" blind spot (written RED in Phase 0, green since Phase 2) (plan
  * ~/claude/shared/plans/2026-12-14-intake-junk-coverage-PLAN.md §1.2 "Second bug" + Phase 2).
  *
  * Today: poll.js screens DRAFT/SPAM/TRASH and RINGS the id (processedIds), and gmail.js asks history for
@@ -7,7 +7,7 @@
  * "Not junk" is never enveloped: the move out of Spam is a `labelRemoved` record, which is never asked for,
  * and even if the id came back the ring would filter it. 30 messages left Spam in 6 days (plan §1.1).
  *
- * Contract (Phase 2 implements; nothing here is implemented yet):
+ * Contract (implemented in poll.js + gmail.js by #3858 P2):
  *   1. GmailClient.getHistory asks for historyTypes ['messageAdded', 'labelRemoved'] and still has NO
  *      labelId filter (Inbox + Archive coverage unchanged).
  *   2. A `labelsRemoved` record whose removed labelIds include SPAM or TRASH contributes its message id
@@ -17,10 +17,9 @@
  *   4. A message screened as SPAM in one run and listed again after leaving Spam is handed to the handler
  *      EXACTLY ONCE, and never again afterwards (it is ringed once handled).
  *
- * Phase 2 must ALSO amend two existing green assertions that pin the old ringing of SPAM/TRASH ids:
- *   tests/poll.test.js "screens SENT/DRAFT/SPAM/TRASH ..." (expects 'sp1' in processedIds) and
- *   tests/poll-sent-2421.test.js "#2421 poll_still_screens_draft_spam_trash" (expects 'ss1','sp1','st1','t1').
- * They are left untouched here so `npm run test:green` (CI) stays green while this RED file is excluded.
+ * Phase 2 amended the two older assertions that pinned the old ringing of SPAM/TRASH ids:
+ *   tests/poll.test.js "screens SENT/DRAFT/SPAM/TRASH ..." and
+ *   tests/poll-sent-2421.test.js "#2421 poll_still_screens_draft_spam_trash".
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
@@ -43,7 +42,7 @@ const { poll } = await import('../poll.js');
 const BASE_CONFIG = { account: 'test@example.com', clientId: 'cid', clientSecret: 'cs', refreshToken: 'rt' };
 const page = (records, nextPageToken = null) => ({ data: { history: records, nextPageToken } });
 
-describe('#3858 P0 RED — GmailClient.getHistory sees mail LEAVING Spam/Trash', () => {
+describe('#3858 — GmailClient.getHistory sees mail LEAVING Spam/Trash', () => {
   beforeEach(() => mockHistoryList.mockReset());
 
   it('asks history.list for messageAdded AND labelRemoved, still with no labelId filter (Inbox/Archive coverage unchanged)', async () => {
@@ -103,7 +102,7 @@ function movingClient() {
   };
 }
 
-describe('#3858 P0 RED — poll() does not permanently ring SPAM/TRASH ids', () => {
+describe('#3858 — poll() does not permanently ring SPAM/TRASH ids', () => {
   it('a SPAM-screened id is not handled and NOT added to the processed ring', async () => {
     const { client, labels } = movingClient();
     labels.sp1 = ['SPAM', 'UNREAD'];
@@ -155,5 +154,32 @@ describe('#3858 P0 RED — poll() does not permanently ring SPAM/TRASH ids', () 
     seed({ 'a@example.com': { lastHistoryId: '50' } });
     await poll({ clients: [{ client, label: 'A' }], statePath }, vi.fn().mockResolvedValue('processed'));
     expect(ring()).toContain('d1');
+  });
+});
+
+describe('#3858 P2 — a screened-not-ringed Spam id never wedges a TRUNCATED window', () => {
+  it('a truncated window whose first record is SPAM still advances the cursor past it (in-run screen counts as handled)', async () => {
+    const { client, labels } = movingClient();
+    labels.sp1 = ['SPAM'];
+    labels.m2 = ['INBOX'];
+    client.getHistory.mockResolvedValueOnce({ ids: ['sp1', 'm2'], truncated: true, historyIdById: { sp1: '100', m2: '101' }, lastEnumeratedHistoryId: '101' });
+    seed({ 'a@example.com': { lastHistoryId: '50' } });
+    const handler = vi.fn().mockResolvedValue('processed');
+    await poll({ clients: [{ client, label: 'A' }], statePath }, handler);
+    expect(handler.mock.calls.map((c) => c[0].id)).toEqual(['m2']);
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8')).accounts['a@example.com'];
+    expect(st.lastHistoryId).toBe('101');
+    expect(st.processedIds).not.toContain('sp1');
+  });
+
+  it('an id that appears in two records of one window is listed once and attributed to the LATER record', async () => {
+    mockHistoryList.mockReset();
+    mockHistoryList.mockResolvedValueOnce(page([
+      { id: '2001', messagesAdded: [{ message: { id: 'x1' } }] },
+      { id: '2002', labelsRemoved: [{ message: { id: 'x1' }, labelIds: ['SPAM'] }] },
+    ]));
+    const r = await new GmailClient(BASE_CONFIG).getHistory('2000');
+    expect(r.ids).toEqual(['x1']);
+    expect(r.historyIdById.x1).toBe('2002');
   });
 });
