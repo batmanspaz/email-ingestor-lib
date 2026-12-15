@@ -245,3 +245,75 @@ describe('#3858 r1 — screened junk never wedges a capped window; only screened
     expect(r.labelRemovedOnly).toEqual(['only']);
   });
 });
+
+// ── Tier 2 review r2 (1d8f964) ────────────────────────────────────────────────────────────────────────────────────
+describe('#3858 r2 — "Not junk" while the cursor is parked on the original messageAdded', () => {
+  const withRemoved = (h, removedIds, labelRemovedOnly = []) => ({ ...h, removedIds, labelRemovedOnly });
+
+  it('FIX-FIRST: capped (untruncated, parked) window, then Not junk => handled exactly once', async () => {
+    const { client, labels } = movingClient();
+    labels.m1 = ['SPAM'];
+    labels.f1 = ['INBOX']; labels.f2 = ['INBOX'];
+    seed({ 'a@example.com': { lastHistoryId: '50' } });
+    const handler = vi.fn().mockResolvedValue('processed');
+    // run 1: m1 + 2 others, maxPerRun 1 => capped, cursor parked; m1 screened
+    client.getHistory.mockResolvedValueOnce(withRemoved(hist(['m1', 'f1', 'f2'], 100), []));
+    await poll({ clients: [{ client, label: 'A' }], statePath, maxPerRun: 1 }, handler);
+    expect(handler).not.toHaveBeenCalled();
+    // Paul clicks Not junk; the parked window still holds messageAdded(m1) AND now labelRemoved SPAM(m1)
+    labels.m1 = ['INBOX'];
+    for (let run = 0; run < 3; run += 1) {
+      client.getHistory.mockResolvedValueOnce(withRemoved(hist(['m1', 'f1', 'f2'], 100), ['m1']));
+      await poll({ clients: [{ client, label: 'A' }], statePath, maxPerRun: 1 }, handler);
+    }
+    expect(handler.mock.calls.filter(([m]) => m.id === 'm1')).toHaveLength(1);
+  });
+
+  it('FIX-FIRST: truncated-parked variant — Not junk is handled exactly once', async () => {
+    const { client, labels } = movingClient();
+    labels.m1 = ['SPAM'];
+    seed({ 'a@example.com': { lastHistoryId: '50' } });
+    const handler = vi.fn().mockResolvedValue('processed');
+    const w = (removed) => ({ ids: ['m1', 'x9'], truncated: true, historyIdById: { m1: '100', x9: '101' }, lastEnumeratedHistoryId: '101', removedIds: removed, labelRemovedOnly: [] });
+    client.fetchMetadata.mockImplementation(async (id) => { if (id === 'x9') throw new Error('boom'); return meta(id, labels[id]); });
+    client.getHistory.mockResolvedValueOnce(w([]));
+    await poll({ clients: [{ client, label: 'A' }], statePath }, handler);
+    labels.m1 = ['INBOX'];
+    for (let run = 0; run < 2; run += 1) {
+      client.getHistory.mockResolvedValueOnce(w(['m1']));
+      await poll({ clients: [{ client, label: 'A' }], statePath }, handler);
+    }
+    expect(handler.mock.calls.filter(([m]) => m.id === 'm1')).toHaveLength(1);
+  });
+
+  it('SHOULD: re-entries handled and never-screened skips are counted in stats (eviction losses visible)', async () => {
+    const { client, labels } = movingClient();
+    labels.j1 = ['INBOX']; labels.r1 = ['INBOX'];
+    seed({ 'a@example.com': { lastHistoryId: '50', junkScreened: ['j1'] } });
+    client.getHistory.mockResolvedValueOnce(withRemoved(hist(['j1', 'r1'], 100), ['j1', 'r1'], ['j1', 'r1']));
+    const stats = await poll({ clients: [{ client, label: 'A' }], statePath }, vi.fn().mockResolvedValue('processed'));
+    expect(stats.junkReentryHandled).toBe(1);
+    expect(stats.labelRemovedSkippedNotScreened).toBe(1);
+  });
+
+  it('getHistory reports removedIds: every id with a SPAM/TRASH labelRemoved, even if also messageAdded', async () => {
+    mockHistoryList.mockReset();
+    mockHistoryList.mockResolvedValueOnce(page([
+      { id: '3001', messagesAdded: [{ message: { id: 'both' } }] },
+      { id: '3002', labelsRemoved: [{ message: { id: 'both' }, labelIds: ['SPAM'] }] },
+      { id: '3003', labelsRemoved: [{ message: { id: 'only' }, labelIds: ['TRASH'] }] },
+      { id: '3004', labelsRemoved: [{ message: { id: 'unread' }, labelIds: ['UNREAD'] }] },
+    ]));
+    const r = await new GmailClient(BASE_CONFIG).getHistory('3000');
+    expect(r.removedIds.sort()).toEqual(['both', 'only']);
+  });
+});
+
+describe('#3858 r2 — junk re-entry counters reach producer.run analytics', () => {
+  it('producerRunStats + trackProducerRun forward junk_reentry_handled / label_removed_skipped_not_screened', async () => {
+    const { producerRunStats, trackProducerRun } = await import('../producer-health.js');
+    const telemetry = { track: vi.fn() };
+    trackProducerRun(telemetry, producerRunStats('personal', { fetched: 1, processed: 1, errors: 0, messageErrors: 0, accountErrors: 0, quarantined: 0, junkReentryHandled: 2, labelRemovedSkippedNotScreened: 3 }));
+    expect(telemetry.track.mock.calls[0][0].props).toMatchObject({ junk_reentry_handled: 2, label_removed_skipped_not_screened: 3 });
+  });
+});
