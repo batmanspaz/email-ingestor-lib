@@ -77,7 +77,7 @@ function readStateFile() {
 function historyResult(ids, { truncated = false, startAt = 100, historyIdById } = {}) {
   const map = historyIdById || Object.fromEntries(ids.map((id, i) => [id, String(startAt + i)]));
   const last = ids.length ? map[ids[ids.length - 1]] : null;
-  return { ids, truncated, historyIdById: map, lastEnumeratedHistoryId: last };
+  return { ids, truncated, historyIdById: map, lastEnumeratedHistoryId: last, labelRemovedOnly: [] };
 }
 
 describe('poll — first run (no historyId)', () => {

@@ -425,7 +425,8 @@ export class GmailClient {
    * Returns null if history expired (caller should reset).
    *
    * @returns {Promise<null|{ids:string[], truncated:boolean,
-   *   historyIdById:Record<string,string>, lastEnumeratedHistoryId:string|null}>}
+   *   historyIdById:Record<string,string>, lastEnumeratedHistoryId:string|null,
+   *   labelRemovedOnly:string[]}>}  (#3858: ids listed only via a SPAM/TRASH labelRemoved)
    *
    * `truncated` is the contract that matters. Before 2026-08-23 this returned a
    * bare array, so a caller could not tell 500-of-500 from 500-of-5000 — poll()
@@ -440,6 +441,11 @@ export class GmailClient {
     let truncated = false;
     let unattributableRecord = false;
     let pageToken = null;
+    // #3858 r1: ids listed ONLY because SPAM/TRASH was removed (no messageAdded in this window). poll() re-enters one
+    // only when it had screened that id as junk; anything else (mail handled normally, then trashed + restored) is not
+    // handled a second time.
+    const addedIds = new Set();
+    const removedIds = new Set();
 
     try {
       do {
@@ -483,9 +489,9 @@ export class GmailClient {
             if (!(id in historyIdById)) ids.push(id);
             historyIdById[id] = String(record.id);
           };
-          for (const item of record.messagesAdded || []) take(item.message?.id);
+          for (const item of record.messagesAdded || []) { take(item.message?.id); if (item.message?.id) addedIds.add(item.message.id); }
           for (const item of record.labelsRemoved || []) {
-            if ((item.labelIds || []).some((l) => REENTRY_LABELS.has(l))) take(item.message?.id);
+            if ((item.labelIds || []).some((l) => REENTRY_LABELS.has(l))) { take(item.message?.id); if (item.message?.id) removedIds.add(item.message.id); }
           }
         }
         if (unattributableRecord) {
@@ -517,7 +523,8 @@ export class GmailClient {
       throw err;
     }
 
-    return { ids, truncated, historyIdById, lastEnumeratedHistoryId };
+    const labelRemovedOnly = [...removedIds].filter((id) => !addedIds.has(id));
+    return { ids, truncated, historyIdById, lastEnumeratedHistoryId, labelRemovedOnly };
   }
 
   /** Fetch a single full message by ID */

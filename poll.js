@@ -222,17 +222,31 @@ export async function poll(config, handler) {
     const ring = new Set(ringList);
     const ringAdd = (id) => {
       if (!ring.has(id)) { ring.add(id); ringList.push(id); handledCount++; }
+      unJunk(id); // handled real mail is never junk any more
       delete failures[id]; // every ring path clears the count; no orphans in state
     };
-    // #3858 P2 ("Not junk"): a SPAM/TRASH id is screened (never handled) but NOT added to the durable ring, so the
-    // same message is handled once if it later leaves Spam/Trash (getHistory now lists labelRemoved SPAM/TRASH).
-    // It still counts as handled for THIS run's watermark, or a truncated window holding Spam would never advance.
+    // #3858 ("Not junk"): a SPAM/TRASH id is screened (never handled) and recorded in a SEPARATE bounded, persisted
+    // junk-screened set, not the handled ring. A junk-screened id is filtered out of later windows exactly like a
+    // ringed one (r1: otherwise un-ringed junk refilled maxPerRun every run and wedged a capped cursor), EXCEPT when
+    // getHistory reports it came back only through a SPAM/TRASH labelRemoved: then it is fetched once more and, if it
+    // is real mail now, handled once and ringed. An id that comes back that way WITHOUT having been junk-screened
+    // (handled normally, later trashed + restored) is not handled again (r1). Only a FIRST screen counts as progress;
+    // a re-screen of the same junk does not, so the stall alarm still sees a wedge.
+    const JUNK_MAX = 2000;
+    const junkList = state.accounts?.[accountKey]?.junkScreened || [];
+    const junk = new Set(junkList);
     const screenedThisRun = new Set();
     const screenNoRing = (id) => {
-      if (!screenedThisRun.has(id)) { screenedThisRun.add(id); handledCount++; }
+      if (!junk.has(id)) { junk.add(id); junkList.push(id); handledCount++; }
+      screenedThisRun.add(id);
       delete failures[id];
     };
-    const doneThisRun = (id) => ring.has(id) || screenedThisRun.has(id);
+    const unJunk = (id) => {
+      if (!junk.has(id)) return;
+      junk.delete(id);
+      const i = junkList.indexOf(id);
+      if (i >= 0) junkList.splice(i, 1);
+    };
 
     // Durable per-message failure counts (declared above ringAdd, which clears
     // them). A message that fails deterministically — malformed MIME, a handler
@@ -275,6 +289,11 @@ export async function poll(config, handler) {
     }
 
     const { ids: enumerated, truncated, historyIdById } = history;
+    const reentryOnly = new Set(history.labelRemovedOnly || []);
+    // Nothing to do for this id this run: handled (ringed); junk-screened and not re-entering; or listed only because
+    // it left Spam/Trash without ever having been junk-screened here (r1: never handle normally-handled mail twice).
+    const skipId = (id) => ring.has(id) || (junk.has(id) && !reentryOnly.has(id)) || (reentryOnly.has(id) && !junk.has(id));
+    const doneThisRun = (id) => skipId(id) || screenedThisRun.has(id);
     let messageIds = enumerated;
 
     // Counted, not just warned. A truncated window is no longer lossy (see the
@@ -375,7 +394,7 @@ export async function poll(config, handler) {
     // overflow we must NOT advance the cursor past the messages we didn't
     // process this run, or they're lost forever; the parked cursor plus the
     // ring re-surfaces exactly the unhandled remainder next run.
-    messageIds = messageIds.filter(id => !ring.has(id));
+    messageIds = messageIds.filter(id => !skipId(id));
     const capped = messageIds.length > maxPerRun;
     if (capped) {
       console.warn(`  [${label}] ${messageIds.length} new — capping to ${maxPerRun}; ${messageIds.length - maxPerRun} deferred to next run`);
@@ -540,6 +559,7 @@ export async function poll(config, handler) {
     }
     if (!dryRun) {
       state.accounts[accountKey].processedIds = ringList.slice(-RING_MAX);
+      state.accounts[accountKey].junkScreened = junkList.slice(-JUNK_MAX);
       // Bounded like processedIds: a message that errors once and is never
       // re-listed (the untruncated path advances regardless of errors) would
       // otherwise leave its entry in state forever, and state.json is rewritten
