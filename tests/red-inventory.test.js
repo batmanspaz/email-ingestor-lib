@@ -1,6 +1,6 @@
 // #2945 L4a (plan Q3): CI runs `npm run test:green`, which excludes every `*.red.test.js`. So the exclude must never
 // hide anything but the planned REDs: this pins the EXACT list. Today that is the seven 10-15 PDF-engine contract files
-// (redactBuffer / vault / reporter; out of #2945 scope). A RED that goes green is renamed to `.test.js`; a new RED needs
+// (redactBuffer / vault / reporter; out of #2945 scope) plus the #3858 P0 poll "Not junk" contract. A RED that goes green is renamed to `.test.js`; a new RED needs
 // this list changed in review, on purpose.
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -16,6 +16,7 @@ const ALLOWED_RED = [
   'tests/pii-redact/no-network.red.test.js',
   'tests/pii-redact/reporter.red.test.js',
   'tests/pii-redact/temp-hygiene.red.test.js',
+  'tests/poll-not-junk-3858.red.test.js', // #3858 P0: "Not junk" re-entry (Phase 2 renames it to .test.js)
 ];
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -29,7 +30,7 @@ function walk(dir, out = []) {
 
 describe('RED inventory (what test:green may exclude)', () => {
   const files = walk(ROOT);
-  it('the *.red.test.js files are exactly the seven 10-15 PDF-engine contract files', () => {
+  it('the *.red.test.js files are exactly the seven 10-15 PDF-engine contract files plus #3858 P0', () => {
     expect(files.filter((f) => /\.red\.test\.[cm]?[jt]s$/.test(f)).sort()).toEqual(ALLOWED_RED);
   });
   it('no RED hides under another spelling (.red.spec, -red.test, .RED.)', () => {
