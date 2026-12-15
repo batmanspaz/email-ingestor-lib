@@ -141,6 +141,15 @@ const DIRECTIONAL = String.raw`(?:[ \t]+(?:N|S|E|W|NE|NW|SE|SW|North|South|East|
 // Greedy word chain (up to 6 words) so '1600 St Charles Ave' takes the LAST suffix; house numbers may be '45-12'.
 export const STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'-]+[ \t]+){0,6}(?:${STREET_SUFFIX})\b\.?${DIRECTIONAL}${UNIT}`;
 const STREET_RE = new RegExp(STREET_RE_SOURCE, 'g');
+// #2945 L3e F2: OCR reads the 'l' of a suffix as I, 1 or | ('Testing Ln' -> 'Testing In'). Those forms are ordinary words
+// or numbers elsewhere ('Checked In', 'Bags In'), so they count ONLY after a person's address label (3f below) and only
+// where a street line ends: a comma, the line end, '#', a unit word or a directional right after.
+const CONFUSED_SUFFIX = [...CLEAR_SUFFIX, ...WORD_SUFFIX].filter((w) => /l/i.test(w))
+  .map((w) => w.split('').map((c) => (/l/i.test(c) ? '[I1|]' : /[a-z]/i.test(c) ? `[${c.toUpperCase()}${c.toLowerCase()}]` : c)).join(''))
+  .join('|');
+const STREET_END = String.raw`(?=\.?[ \t]*(?:[,\n#;]|$)|[ \t]+[A-Z][A-Za-z.'-]*(?:[ \t]+[A-Z][A-Za-z.'-]*){0,2}[ \t]*(?:,|[ \t][A-Z]{2}[ \t]+\d{5})|\.?[ \t]+(?:${['Apt', 'Apartment', 'Unit', 'Suite', 'Ste', 'Fl', 'Floor', 'Rm', 'Room', 'Bldg', 'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'North', 'South', 'East', 'West'].map(ci).join('|')})(?![A-Za-z]))`;
+/** A street whose suffix is ONLY an OCR-confused one: for the label-anchored person street pass (3f) only. */
+const CONFUSED_STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'|-]+[ \t]+){0,6}(?:${CONFUSED_SUFFIX})${STREET_END}(?![A-Za-z0-9])\.?${DIRECTIONAL}${UNIT}`;
 
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
 
@@ -544,11 +553,16 @@ export function detectPii(text, opts = {}) {
     let end = p;
     for (let k = 0; k < 4 && end >= 0; k++) end = s.indexOf('\n', end + (k ? 1 : 0)); // label line + 3 (label / name / c/o / street)
     if (end < 0) end = s.length;
-    const re = new RegExp(STREET_RE_SOURCE, 'g');
     const slice = s.slice(p, end);
-    for (let m = re.exec(slice); m; m = re.exec(slice)) {
+    // #2945 L3e r2/r3: independent claims — the first clear-suffix street, and EVERY OCR-confused-suffix street (F2).
+    // A vendor's clear street never shields a person's misread one, and a false 'Tower 1N' never shields a real
+    // 'Testing In' under it. Over-masking a vendor street or a 'Tower 1N' costs keep %, never privacy.
+    const clear = new RegExp(STREET_RE_SOURCE, 'g');
+    for (let m = clear.exec(slice); m; m = clear.exec(slice)) {
       if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
     }
+    const confused = new RegExp(CONFUSED_STREET_RE_SOURCE, 'g');
+    for (let m = confused.exec(slice); m; m = confused.exec(slice)) claim('address', p + m.index, p + m.index + m[0].length);
   }
 
   // 3g. #3558: a routing / account number glued by a dash to an SSN ('Routing 021000021-987-65-4321'). The labelled

@@ -14,7 +14,7 @@
  *     A shadow call made while the ocr.js guard is active (process flag enforce, or opts.piiMode enforce) takes the
  *     enforce path: the seam never sends pixels while the guard says enforce.
  *
- * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms, business header lines,
+ * The model may only ADD masks: postFilterSpans drops its spans on already-masked forms,
  * EINs / NPIs / this year's AGI, and trims addresses to the street line.
  */
 import { COUNT_KEYS, COUNT_KEY_OF, maskFor } from './pii-rules.js';
@@ -50,9 +50,9 @@ export function piiLocalOcrMode(env = {}) {
 // ── post-filter ─────────────────────────────────────────────────────────────────────────────────────
 // linear: a run of mask characters (with spaces/dashes) and at most a last 4
 const MASKED_FORM = /^[*X•#][*X•# -]*[*X•#][ -]?\d{0,4}$/; // two or more mask chars ('X1234' is a value)
+// #2945 L3e F3: a card brand OCR glued (or spaced) to an already-masked card ('VISA************1881', 'AMEX •••• 0005')
+const CARD_BRAND = /^(?:visa|amex|american[ \t]+express|master[ \t]?card|mc|discover|disc|diners(?:[ \t]+club)?|jcb|unionpay)[ \t.:-]*/i;
 const MASK_TOKEN = /\[REDACTED-[A-Z-]*\]/g;
-const PERSON_LABEL = /(?:ship(?:ped)?|bill(?:ed)?|deliver(?:ed|y)?|sold|mail)\s+to\b|\b(?:patient|customer|recipient|member|home)\s*(?:name|address)?\s*:|\battn\b|\bname\s*:/i;
-const BUSINESS = /(?<![A-Za-z])(?:llc|inc|corp|co|company|ltd|llp|pllc|store|market|mart|hardware|clinic|pharmacy|bank|hospital|cafe|restaurant|shop|supply|center|centre|practice|associates|medical|dental|health|insurance|services)(?![a-z])|#\s?\d+|(?<![a-z])(?:tel|phone)(?![a-z])/i;
 const STATE_ZIP = /^(?:[A-Za-z .'-]+,?\s+)?[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
 const MAX_SPAN = 512;
 const MAX_SPANS = 2000;
@@ -63,12 +63,6 @@ function lineBounds(text, at) {
   let e = text.indexOf('\n', at);
   if (e < 0) e = text.length;
   return { s, e };
-}
-/** Index (0-based) of the non-empty line holding `at`. */
-function nonEmptyLineIndex(text, at) {
-  let n = 0;
-  for (const line of text.slice(0, lineBounds(text, at).s).split('\n')) if (line.trim()) n += 1;
-  return n;
 }
 /** Split [start,end) into the parts between mask tokens, trimmed. */
 function partsOutsideMasks(t, start, end) {
@@ -100,6 +94,7 @@ export function postFilterSpans(text, spans) {
 function filterPart(t, sp, start, end, out) {
   const value = t.slice(start, end);
   if (MASKED_FORM.test(value)) return; // already masked: a star/X run with at most a last 4
+  if (sp.kind === 'card' && MASKED_FORM.test(value.replace(CARD_BRAND, ''))) return; // F3: brand + masked card
   const { s: ls } = lineBounds(t, start);
   const before = t.slice(ls, start);
   // keep-list, for the labelled value ITSELF only: an EIN after its label, an NPI after its label, this year's AGI
@@ -118,12 +113,8 @@ function filterPart(t, sp, start, end, out) {
     while (y > x && /\s/.test(t[y - 1])) y -= 1;
     const part = t.slice(x, y);
     if (!part || !/\d/.test(part) || STATE_ZIP.test(part)) continue;
-    // the business's own header (first two non-empty lines with business evidence above or on them) stays
-    const li = nonEmptyLineIndex(t, x);
-    if (li < 2 && !PERSON_LABEL.test(t.slice(0, x))) {
-      const upto = t.slice(0, lineBounds(t, x).e);
-      if (BUSINESS.test(upto.slice(0, x - 0).replace(part, ''))) continue;
-    }
+    // lib#143 T2 r3 (Paul, 2026-12-14): no business-header "keep" of any kind. A street the model reports is masked,
+    // wherever it sits; over-masking a vendor's own street costs keep %, never privacy.
     out.push({ ...sp, start: x, end: y });
   }
 }

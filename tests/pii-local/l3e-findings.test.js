@@ -1,5 +1,5 @@
-// #2945 L3e — failing shapes found by the harder-set re-benchmark (2026-12-14), pinned RED (like L2 did). Fixes are a
-// later PR; each test turns green when its shape is fixed and is then renamed out of `.red` (tests/red-inventory.test.js).
+// #2945 L3e — failing shapes found by the harder-set re-benchmark (2026-12-14), pinned RED (like L2 did), now GREEN
+// (fix branch fix/2945-l3e-f1-f6; the stricter half of each fix is in l3e-fixes.test.js).
 // SYNTHETIC values only. Report: ~/claude/shared/orchestrator/day-2026-12-14/2945-L3e-BENCHMARK.md.
 import { describe, it, expect } from 'vitest';
 import { createLocalModelClient, llamaServerArgv } from '../../pii-local-model.js';
@@ -77,21 +77,23 @@ describe('L3e-F3 (keep list): a model card span on an already-masked card glued 
 describe('L3e-F4 (keep list): a bare last 4 reported as a card is masked everywhere', () => {
   // l3e-order_confirmation-007: the model reported "5100" (from "MASTERCARD ending in 5100") as a card; the client masks
   // every occurrence, the mask has no last 4, and the "ending in" value the ledger needs is gone.
-  it('a card span of four digits or fewer is not a card', async () => {
+  // lib#143 extra review @ 52e453b (Paul, fail closed): FLIPPED — no last-4 drop (as base b2f1da0); every model card span is masked.
+  it('a card span of four digits or fewer is masked like any card span', async () => {
     const r = await runWith(`${HEAD}Payment method: MASTERCARD ending in 5100\n`, [['card', '5100']], 'order_confirmation');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('ending in 5100');
+    expect(r.text).not.toContain('ending in 5100');
   });
 });
 
 describe('L3e-F5 (keep list): the merchant street pushed to the third line is masked as a private address', () => {
   // l3e-receipt-052 (skew): Vision ordered "Tel (217) 555-0105" before the store's street, so the street sits on the
   // third non-empty line; the post-filter's header zone is the first two lines (the verifier's is three).
-  it('a business street under a store header and its phone line is kept', async () => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no header keep; every r1-r3 keep rule leaked a person's street.
+  it('a business street under a store header and its phone line is masked (keep-list loss accepted)', async () => {
     const t = 'PLACEHOLDER CAFE #8166\nTel (217) 555-0105\n918 Market Ave, Salem, MA 01970\nOrder 65-8539\nTOTAL $28.73\n';
     const r = await runWith(t, [['address', '918 Market Ave, Salem, MA 01970']]);
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('918 Market Ave');
+    expect(r.text).not.toContain('918 Market Ave');
   });
 });
 
@@ -99,16 +101,20 @@ describe('L3e-F6 (keep list): the vendor street is masked when OCR misreads the 
   // l3e-invoice-096 (jpeg150): "Sample Consulting LIC" ("LLC" misread) above "307 Commerce Pkwy, Suite 340": no business
   // evidence, so the model's address span on the vendor's own street was kept and masked. l3e-invoice-051 (skew): the
   // street was read ABOVE the vendor line.
-  it('a vendor street under "... Consulting LIC  EIN 98-..." is kept', async () => {
+  // lib#143 T2 r3 (Paul, 2026-12-14): FLIPPED — no header keep, so the vendor street is masked (keep-list loss accepted).
+  it('a vendor street under "... Consulting LIC  EIN 98-..." is masked', async () => {
     const t = 'Sample Consulting LIC EIN 98-4547351\n307 Commerce Pkwy, Suite 340\nInvoice INV-4526  Date 2026-08-25\nAmount due $120.00\n';
     const r = await runWith(t, [['address', '307 Commerce Pkwy, Suite 340']], 'invoice');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('307 Commerce Pkwy');
+    expect(r.text).not.toContain('307 Commerce Pkwy');
   });
-  it('a vendor street read above its vendor line (no person label anywhere above) is kept', async () => {
+  // Case 2 (street read ABOVE the vendor line) is NOT exempted: Tier 2 r1 of lib#143 reproduced escapes through every
+  // first-line exemption tried (generic business words, right-column vendors, 'Lic'). Over-masking a vendor street
+  // only costs keep %; the street stays masked, as on base (Paul's design call, coordinator 2026-12-14).
+  it('a vendor street read above its vendor line stays masked (no first-line exemption)', async () => {
     const t = '670 Commerce Pkwy, Suite 190\nSample Consulting LLC EIN 98-2072676\nInvoice INV-7803\nAmount due $120.00\n';
     const r = await runWith(t, [['address', '670 Commerce Pkwy, Suite 190']], 'invoice');
     expect(r.ok).toBe(true);
-    expect(r.text).toContain('670 Commerce Pkwy');
+    expect(r.text).not.toContain('670 Commerce Pkwy');
   });
 });
