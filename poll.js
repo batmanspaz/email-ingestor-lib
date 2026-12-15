@@ -124,6 +124,10 @@ export async function poll(config, handler) {
     sentSilentAccounts: 0, // ingestSent accounts with no sent mail ingested for 30 days
     sentShadowWouldIngest: 0, // ingestSent:'shadow' — SENT messages that WOULD have been handed to the handler
     sentShadowWouldSkip: 0,   // ingestSent:'shadow' — SENT messages that would have been skipped (automated / self-only)
+    // #3858 r2 — junk re-entry visibility.
+    junkReentryHandled: 0,             // a junk-screened id that left Spam/Trash ("Not junk") and was handled
+    labelRemovedSkippedNotScreened: 0, // an id listed only via a SPAM/TRASH removal, never screened here: skipped
+                                       // (a restore of normally handled mail, OR a junkScreened eviction loss)
   };
 
   const state = readState(statePath);
@@ -222,6 +226,7 @@ export async function poll(config, handler) {
     const ring = new Set(ringList);
     const ringAdd = (id) => {
       if (!ring.has(id)) { ring.add(id); ringList.push(id); handledCount++; }
+      if (junk.has(id) && removedNow.has(id)) stats.junkReentryHandled++; // r2: a screened id came back and was handled
       unJunk(id); // handled real mail is never junk any more
       delete failures[id]; // every ring path clears the count; no orphans in state
     };
@@ -232,7 +237,10 @@ export async function poll(config, handler) {
     // is real mail now, handled once and ringed. An id that comes back that way WITHOUT having been junk-screened
     // (handled normally, later trashed + restored) is not handled again (r1). Only a FIRST screen counts as progress;
     // a re-screen of the same junk does not, so the stall alarm still sees a wedge.
-    const JUNK_MAX = 2000;
+    // r2: 5000 (was 2000). Every SPAM and filter-trashed id is kept on purpose: restoring filter-trashed mail from
+    // Trash is the same "not junk" signal. ~100 KB of state per account; eviction losses are counted below.
+    const JUNK_MAX = 5000;
+    let removedNow = new Set();
     const junkList = state.accounts?.[accountKey]?.junkScreened || [];
     const junk = new Set(junkList);
     const screenedThisRun = new Set();
@@ -290,9 +298,12 @@ export async function poll(config, handler) {
 
     const { ids: enumerated, truncated, historyIdById } = history;
     const reentryOnly = new Set(history.labelRemovedOnly || []);
-    // Nothing to do for this id this run: handled (ringed); junk-screened and not re-entering; or listed only because
-    // it left Spam/Trash without ever having been junk-screened here (r1: never handle normally-handled mail twice).
-    const skipId = (id) => ring.has(id) || (junk.has(id) && !reentryOnly.has(id)) || (reentryOnly.has(id) && !junk.has(id));
+    removedNow = new Set(history.removedIds || history.labelRemovedOnly || []);
+    // Nothing to do for this id this run: handled (ringed); junk-screened with no SPAM/TRASH removal in this window
+    // (r2: ANY removal re-enters a screened id, even when the window also re-lists its original messageAdded); or
+    // listed ONLY because it left Spam/Trash without ever having been junk-screened here (r1: never handle normally
+    // handled mail twice; also where a junkScreened eviction would land, hence the counter).
+    const skipId = (id) => ring.has(id) || (junk.has(id) && !removedNow.has(id)) || (!junk.has(id) && reentryOnly.has(id));
     const doneThisRun = (id) => skipId(id) || screenedThisRun.has(id);
     let messageIds = enumerated;
 
@@ -394,6 +405,7 @@ export async function poll(config, handler) {
     // overflow we must NOT advance the cursor past the messages we didn't
     // process this run, or they're lost forever; the parked cursor plus the
     // ring re-surfaces exactly the unhandled remainder next run.
+    for (const id of messageIds) if (!ring.has(id) && !junk.has(id) && reentryOnly.has(id)) stats.labelRemovedSkippedNotScreened++;
     messageIds = messageIds.filter(id => !skipId(id));
     const capped = messageIds.length > maxPerRun;
     if (capped) {

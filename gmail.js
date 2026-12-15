@@ -426,7 +426,7 @@ export class GmailClient {
    *
    * @returns {Promise<null|{ids:string[], truncated:boolean,
    *   historyIdById:Record<string,string>, lastEnumeratedHistoryId:string|null,
-   *   labelRemovedOnly:string[]}>}  (#3858: ids listed only via a SPAM/TRASH labelRemoved)
+   *   labelRemovedOnly:string[], removedIds:string[]}>}  (#3858: ids listed only via / with a SPAM/TRASH labelRemoved)
    *
    * `truncated` is the contract that matters. Before 2026-08-23 this returned a
    * bare array, so a caller could not tell 500-of-500 from 500-of-5000 — poll()
@@ -524,7 +524,9 @@ export class GmailClient {
     }
 
     const labelRemovedOnly = [...removedIds].filter((id) => !addedIds.has(id));
-    return { ids, truncated, historyIdById, lastEnumeratedHistoryId, labelRemovedOnly };
+    // #3858 r2: removedIds = EVERY id with a SPAM/TRASH labelRemoved in this window, even when the window also holds
+    // its messageAdded (a parked cursor re-lists the original add, so labelRemovedOnly alone would hide "Not junk").
+    return { ids, truncated, historyIdById, lastEnumeratedHistoryId, labelRemovedOnly, removedIds: [...removedIds] };
   }
 
   /** Fetch a single full message by ID */

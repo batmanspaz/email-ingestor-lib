@@ -435,7 +435,7 @@ describe('GmailClient.getHistory', () => {
     mockHistoryList.mockResolvedValueOnce(page([rec(1001, 'm1')]));
     const r = await new GmailClient(BASE_CONFIG).getHistory('1000');
     expect(Object.keys(r).sort()).toEqual(
-      ['historyIdById', 'ids', 'labelRemovedOnly', 'lastEnumeratedHistoryId', 'truncated'].sort(),
+      ['historyIdById', 'ids', 'labelRemovedOnly', 'lastEnumeratedHistoryId', 'removedIds', 'truncated'].sort(),
     );
   });
 
