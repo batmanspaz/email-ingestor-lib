@@ -681,15 +681,15 @@ const TEXT_MAX_OUTPUT_TOKENS = 8192;
 
 /** True when a parsed redacted-text reply holds at least one extracted value and no `error` key (#3561). raw_text is the
  * caller's own text (set from knownText) and date_guard is ours, so neither counts. */
-// Keys that carry no extraction on their own: the echo, our own guard marker, the error slot, and the template default.
-const NON_EXTRACTED_KEYS = new Set(['raw_text', 'date_guard', 'error', 'currency']);
+// Keys that carry no extraction on their own: the echo, our own guard marker, the error slot, and the template defaults.
+const NON_EXTRACTED_KEYS = new Set(['raw_text', 'date_guard', 'error', 'currency', 'urgency']);
 /** A value counts when it holds something: not null/blank/false, and (for arrays/objects) at least one value that counts. */
 function hasValue(v, depth = 0) {
   if (v == null || v === false) return false;
   if (typeof v === 'string') return v.trim() !== '';
   if (typeof v === 'number') return Number.isFinite(v);
   if (typeof v === 'boolean') return true; // only `true` reaches here
-  if (depth > 4) return true;
+  if (depth > 4) return false; // fail closed: past the cap nothing counts as an extraction (#3967)
   if (Array.isArray(v)) return v.some((x) => hasValue(x, depth + 1));
   if (typeof v === 'object') return Object.values(v).some((x) => hasValue(x, depth + 1));
   return true;
