@@ -68,20 +68,22 @@ describe('SHOULD: an older change never overrides newer state', () => {
     expect(fs.existsSync(`${stateFile}.fail`)).toBe(false);
     expect(childHealth(stateFile).status).not.toBe('ok');
   });
-  it('mirror: success@T2 persisted, held@T1 pending -> not stale, timestamps never move back', async () => {
+  // Superseded by #3560 (lib#119 r3 NIT): a PENDING failure's order against the state is untrusted, so it always counts
+  // (fail closed: a possible false stale, never a false ok). Timestamps still never move back.
+  it('mirror: success@T2 persisted, held@T1 pending -> counted (#3560), timestamps never move back', async () => {
     const stateFile = tmp();
     writeState(stateFile, { lastSuccessAt: T2, lastAttemptAt: T2 });
     fs.writeFileSync(`${stateFile}.fail`, line({ t: 'held', cause: 'timeout', at: T1 }));
     resetLocalOcrStats();
     for (const h of [health({ stateFile, now }), childHealth(stateFile)]) {
-      expect(ids(h)).not.toContain('failing_since_last_success');
-      expect(h.consecutive_failures).toBe(0);
+      expect(ids(h)).toContain('failing_since_last_success');
+      expect(h.consecutive_failures).toBe(1);
       expect(h.last_success_at).toBe(T2);
       expect(h.last_attempt_at).toBe(T2);
     }
     await runLocalOcr(Buffer.from('x'), { deps: deps(stateFile, encrypted()) });
     const f = readFile(stateFile);
-    expect(f.consecutiveFailures).toBe(0);
+    expect(f.consecutiveFailures).toBe(1);
     expect(f.lastSuccessAt).toBe(T2);
   });
   it('a pending failure AFTER the last success but before a newer persisted failure still counts', () => {

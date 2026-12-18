@@ -187,14 +187,19 @@ const later = (a, b) => (a == null ? b : b == null ? a : b > a ? b : a);
  * older change must never override newer state. Fail closed throughout:
  *   a failure ALWAYS counts, unless the last success is TRUSTED (canonical, not ahead of nowMs) and strictly later;
  *   a success clears the counters only when it is strictly later than a trusted last attempt (or there is none);
- *   timestamps only move forward. A clock that stepped back therefore never hides a failure (#3553 r2).
+ *   timestamps only move forward. A clock that stepped back therefore cannot hide a failure recorded by this
+ *   process against a trusted state (#3553 r2).
+ * A PENDING change (from the sidecar or a claim, `pending: true`) was written when the state could not be, so its
+ * order against the state is untrusted (#3560): its failure always counts (no state success clears it), and its 'ok'
+ * counts only when its `at` is not ahead of nowMs (a future ok neither clears nor becomes the last success).
  */
-function applyChange(st, ev, nowMs = Date.now()) {
+function applyChange(st, ev, nowMs = Date.now(), { pending = false } = {}) {
   if (ev.t === 'ok') {
+    if (pending && !trusted(ev.at, nowMs)) return; // untrusted: no success, no clear, and no future lastAttemptAt that would block later clears
     st.lastSuccessAt = later(st.lastSuccessAt, ev.at);
     if (st.lastAttemptAt == null || (trusted(st.lastAttemptAt, nowMs) && ev.at > st.lastAttemptAt)) { st.consecutiveFailures = 0; st.consecutiveContentFailures = 0; }
   } else {
-    const clearedBySuccess = trusted(st.lastSuccessAt, nowMs) && st.lastSuccessAt > ev.at;
+    const clearedBySuccess = !pending && trusted(st.lastSuccessAt, nowMs) && st.lastSuccessAt > ev.at;
     if (!clearedBySuccess) {
       if (STREAK_CAUSES.has(ev.cause)) st.consecutiveContentFailures += 1;
       else if (!CONTENT_CAUSES.has(ev.cause)) st.consecutiveFailures += 1;
@@ -286,7 +291,7 @@ function record(file, ev) {
       // never build on a damaged file (a bad timestamp would otherwise stick: timestamps only move forward).
       let st = readState(file)?.st ?? FRESH();
       if (['lastSuccessAt', 'lastAttemptAt'].some((k) => st[k] != null && !trusted(st[k], nowMs + MAX_CLOCK_SKEW_MS))) st = FRESH();
-      for (const p of pending) applyChange(st, p, nowMs);
+      for (const p of pending) applyChange(st, p, nowMs, { pending: true });
       applyChange(st, ev, nowMs);
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
@@ -388,7 +393,7 @@ export function localOcrHealth({ osBuild, benchmarkOsBuild, cliPath = process.en
     if (pendingFiles) {
       checks.push({ id: 'state_persist_failed', ok: false });
       st = { ...st };
-      for (const p of pending.sort(byAt)) applyChange(st, p, now);
+      for (const p of pending.sort(byAt)) applyChange(st, p, now, { pending: true });
     }
     try { fs.accessSync(path.dirname(file), fs.constants.W_OK); } catch { checks.push({ id: 'state_dir_unwritable', ok: false }); }
   } else st = { ...FRESH(), ...STATS };

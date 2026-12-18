@@ -679,6 +679,15 @@ ${UNIVERSAL_PROMPT.slice(UNIVERSAL_PROMPT.indexOf('Return ONLY valid JSON'))}`;
 // No raw_text echo, so the answer is the structured fields only; far below the streaming threshold.
 const TEXT_MAX_OUTPUT_TOKENS = 8192;
 
+/** True when a parsed redacted-text reply holds at least one extracted value and no `error` key (#3561). raw_text is the
+ * caller's own text (set from knownText) and date_guard is ours, so neither counts. */
+function hasExtractedFields(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  if (parsed.error != null && parsed.error !== false) return false;
+  return Object.entries(parsed).some(([k, v]) => k !== 'raw_text' && k !== 'date_guard' && k !== 'error'
+    && v != null && v !== '' && !(Array.isArray(v) && v.length === 0));
+}
+
 function piiError(code, message) {
   const e = new Error(message);
   e.code = code;
@@ -731,6 +740,8 @@ export async function extractFromRedactedText({ text, docClass } = {}, opts = {}
     // the call exists only for the structured fields (rawText is the caller's own text): no parseable JSON (an empty
     // reply, a refusal, prose, a reply cut at max_tokens) is a failed extraction, never ok with nothing extracted
     if (!parsed) return fail('api_error', 'unparseable_response');
+    // #3561: parseable but empty ({}, only nulls) or an {error} reply extracted nothing either
+    if (!hasExtractedFields(parsed)) return fail('api_error', 'empty_response');
     return success({ rawText, structured, parsed, usage, cost, pagesStart: 1, pagesExtracted: null, pagesTotal: null, truncated });
   } catch (err) {
     log.error('Redacted-text extraction failed', { error: safeDetail(err?.message) });

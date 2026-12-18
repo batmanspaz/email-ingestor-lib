@@ -8,7 +8,7 @@
  *   Order: localOcr -> rules on the OCR text -> model on the RULE-MASKED text -> post-filter -> mask -> verify.
  *   Every failure is HELD with a reason from intake's closed list; a held result never carries text.
  *
- *   ocrLocalFirst({ocrImagePdf, ocrImage, localPipeline, cloudText, env}) -> {ocrImagePdf, ocrImage}
+ *   ocrLocalFirst({ocrImagePdf, ocrImage, localPipeline, cloudText, env, log?}) -> {ocrImagePdf, ocrImage}
  *     off (default): today's functions untouched. shadow: today's result, pipeline also runs. enforce: local-only
  *     classes never leave the machine; cloud-text classes send {text, docClass} only, never pixels; held = held.
  *     A shadow call made while the ocr.js guard is active (process flag enforce, or opts.piiMode enforce) takes the
@@ -259,7 +259,8 @@ export function piiGuardActive(opts, env = process.env) {
 }
 
 // ── producer seam ───────────────────────────────────────────────────────────────────────────────────
-export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText, env = process.env } = {}) {
+const NOOP_LOG = Object.freeze({ info() {}, warn() {}, error() {} });
+export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText, env = process.env, log = NOOP_LOG } = {}) {
   const mode = piiLocalOcrMode(env);
   if (mode === 'off') return { ocrImagePdf, ocrImage };
   // Results follow contracts/extraction-result.v1.schema.json (#2945 L4b.5): a held entry carries the marker
@@ -292,6 +293,11 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
         docClass: r.docClass, counts: r.counts, ...facts, pii: verifiedMarker(r.counts),
       };
     }
+    // #3561: a seam built without cloudText (a shadow caller diverted to enforce by the guard) says so, distinctly
+    if (typeof cloudText !== 'function') {
+      try { log.warn('PII seam: cloud-text route but no cloudText was configured (#3561)', { docClass: r.docClass }); } catch { /* logging never breaks the seam */ }
+      return { ok: false, failureReason: 'cloud_text_failed', detail: 'cloud_text_missing', route, rawText: null, structured: null };
+    }
     try {
       const out = await cloudText({ text: r.text, docClass: r.docClass });
       if (!out || typeof out !== 'object' || (out.ok !== true && typeof out.failureReason !== 'string')) throw new Error('no result');
@@ -299,7 +305,7 @@ export function ocrLocalFirst({ ocrImagePdf, ocrImage, localPipeline, cloudText,
       if (out.ok !== true) return { ...out, ok: false, route };
       return { ...out, route, docClass: r.docClass, counts: r.counts, ...facts, pii: verifiedMarker(r.counts) };
     } catch {
-      return { ok: false, failureReason: 'cloud_text_failed', route, rawText: null, structured: null };
+      return { ok: false, failureReason: 'cloud_text_failed', detail: 'cloud_text_error', route, rawText: null, structured: null };
     }
   }
 
