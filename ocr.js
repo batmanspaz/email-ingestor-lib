@@ -681,11 +681,24 @@ const TEXT_MAX_OUTPUT_TOKENS = 8192;
 
 /** True when a parsed redacted-text reply holds at least one extracted value and no `error` key (#3561). raw_text is the
  * caller's own text (set from knownText) and date_guard is ours, so neither counts. */
+// Keys that carry no extraction on their own: the echo, our own guard marker, the error slot, and the template default.
+const NON_EXTRACTED_KEYS = new Set(['raw_text', 'date_guard', 'error', 'currency']);
+/** A value counts when it holds something: not null/blank/false, and (for arrays/objects) at least one value that counts. */
+function hasValue(v, depth = 0) {
+  if (v == null || v === false) return false;
+  if (typeof v === 'string') return v.trim() !== '';
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (typeof v === 'boolean') return true; // only `true` reaches here
+  if (depth > 4) return true;
+  if (Array.isArray(v)) return v.some((x) => hasValue(x, depth + 1));
+  if (typeof v === 'object') return Object.values(v).some((x) => hasValue(x, depth + 1));
+  return true;
+}
 function hasExtractedFields(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-  if (parsed.error != null && parsed.error !== false) return false;
-  return Object.entries(parsed).some(([k, v]) => k !== 'raw_text' && k !== 'date_guard' && k !== 'error'
-    && v != null && v !== '' && !(Array.isArray(v) && v.length === 0));
+  if (hasValue(parsed.error)) return false;
+  // a `true` flag alone (is_receipt with nothing else) is not an extraction either: require a non-boolean value
+  return Object.entries(parsed).some(([k, v]) => !NON_EXTRACTED_KEYS.has(k) && typeof v !== 'boolean' && hasValue(v));
 }
 
 function piiError(code, message) {

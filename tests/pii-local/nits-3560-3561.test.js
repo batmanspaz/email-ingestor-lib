@@ -112,6 +112,8 @@ describe('#3561a extractFromRedactedText: parseable but empty JSON is a failure'
     ['{error}', { error: 'cannot process' }],
     ['{error} beside fields', { error: 'cannot process', document_type: 'receipt' }],
     ['only nulls', { raw_text: null, document_type: null, vendor: null, line_items: [] }],
+    // r1 NIT: the template-shaped empty reply (false flags, currency default, blanks, empty objects) is empty too
+    ['template-shaped empty', { raw_text: null, document_type: null, vendor: null, amount: null, is_receipt: false, is_medical: false, requires_response: false, currency: 'USD', signals: [], line_items: [{}], sender_name: '   ', meta: {} }],
   ])('%s -> schema-valid api_error empty_response, cost recorded', async (_n, obj) => {
     mockCreate.mockResolvedValue(reply(obj));
     const { extractFromRedactedText } = await load('ocr.js');
@@ -120,6 +122,12 @@ describe('#3561a extractFromRedactedText: parseable but empty JSON is a failure'
     expect(validate(r), why()).toBe(true);
     expect(r).toEqual({ ok: false, failureReason: 'api_error', detail: 'empty_response' });
     expect(t.record).toHaveBeenCalledTimes(1);
+  });
+  it('an empty error key is not an error (r1 NIT): fields present -> success', async () => {
+    mockCreate.mockResolvedValue(reply({ error: '', document_type: 'receipt', vendor: 'Example Hardware', amount: 30.91 }));
+    const { extractFromRedactedText } = await load('ocr.js');
+    const r = await extractFromRedactedText({ text: CLEAN, docClass: 'receipt' }, { costTracker: tracker(), log: quiet });
+    expect(r.ok).toBe(true);
   });
   it('a classification alone (document_type) is still a success (control)', async () => {
     mockCreate.mockResolvedValue(reply({ raw_text: null, document_type: 'other' }));

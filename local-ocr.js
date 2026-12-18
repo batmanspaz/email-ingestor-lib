@@ -184,7 +184,7 @@ const later = (a, b) => (a == null ? b : b == null ? a : b > a ? b : a);
 /**
  * One run's change as data (so it can be written to the sidecar and folded in later), merged by its timestamp: a change
  * can arrive after newer ones are already in the state (a sidecar line, or a writer that waited for the lock), and an
- * older change must never override newer state. Fail closed throughout:
+ * older change must never override newer state, except that a PENDING failure always counts (below). Fail closed:
  *   a failure ALWAYS counts, unless the last success is TRUSTED (canonical, not ahead of nowMs) and strictly later;
  *   a success clears the counters only when it is strictly later than a trusted last attempt (or there is none);
  *   timestamps only move forward. A clock that stepped back therefore cannot hide a failure recorded by this
