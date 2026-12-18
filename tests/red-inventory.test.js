@@ -1,6 +1,7 @@
 // #2945 L4a (plan Q3): CI runs `npm run test:green`, which excludes every `*.red.test.js`. So the exclude must never
 // hide anything but the planned REDs: this pins the EXACT list. Today that is the seven 10-15 PDF-engine contract files
-// (redactBuffer / vault / reporter; out of #2945 scope). A RED that goes green is renamed to `.test.js`; a new RED needs
+// (redactBuffer / vault / reporter; out of #2945 scope). (#3858's poll "Not junk" RED went green in its P2 and was renamed.)
+// A RED that goes green is renamed to `.test.js`; a new RED needs
 // this list changed in review, on purpose.
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';

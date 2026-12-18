@@ -124,6 +124,10 @@ export async function poll(config, handler) {
     sentSilentAccounts: 0, // ingestSent accounts with no sent mail ingested for 30 days
     sentShadowWouldIngest: 0, // ingestSent:'shadow' — SENT messages that WOULD have been handed to the handler
     sentShadowWouldSkip: 0,   // ingestSent:'shadow' — SENT messages that would have been skipped (automated / self-only)
+    // #3858 r2 — junk re-entry visibility.
+    junkReentryHandled: 0,             // a junk-screened id that left Spam/Trash ("Not junk") and was handled
+    labelRemovedSkippedNotScreened: 0, // an id listed only via a SPAM/TRASH removal, never screened here: skipped
+                                       // (a restore of normally handled mail, OR a junkScreened eviction loss)
   };
 
   const state = readState(statePath);
@@ -222,7 +226,34 @@ export async function poll(config, handler) {
     const ring = new Set(ringList);
     const ringAdd = (id) => {
       if (!ring.has(id)) { ring.add(id); ringList.push(id); handledCount++; }
+      if (junk.has(id) && removedNow.has(id)) stats.junkReentryHandled++; // r2: a screened id came back and was handled
+      unJunk(id); // handled real mail is never junk any more
       delete failures[id]; // every ring path clears the count; no orphans in state
+    };
+    // #3858 ("Not junk"): a SPAM/TRASH id is screened (never handled) and recorded in a SEPARATE bounded, persisted
+    // junk-screened set, not the handled ring. A junk-screened id is filtered out of later windows exactly like a
+    // ringed one (r1: otherwise un-ringed junk refilled maxPerRun every run and wedged a capped cursor), EXCEPT when
+    // getHistory reports it came back only through a SPAM/TRASH labelRemoved: then it is fetched once more and, if it
+    // is real mail now, handled once and ringed. An id that comes back that way WITHOUT having been junk-screened
+    // (handled normally, later trashed + restored) is not handled again (r1). Only a FIRST screen counts as progress;
+    // a re-screen of the same junk does not, so the stall alarm still sees a wedge.
+    // r2: 5000 (was 2000). Every SPAM and filter-trashed id is kept on purpose: restoring filter-trashed mail from
+    // Trash is the same "not junk" signal. ~100 KB of state per account; eviction losses are counted below.
+    const JUNK_MAX = 5000;
+    let removedNow = new Set();
+    const junkList = state.accounts?.[accountKey]?.junkScreened || [];
+    const junk = new Set(junkList);
+    const screenedThisRun = new Set();
+    const screenNoRing = (id) => {
+      if (!junk.has(id)) { junk.add(id); junkList.push(id); handledCount++; }
+      screenedThisRun.add(id);
+      delete failures[id];
+    };
+    const unJunk = (id) => {
+      if (!junk.has(id)) return;
+      junk.delete(id);
+      const i = junkList.indexOf(id);
+      if (i >= 0) junkList.splice(i, 1);
     };
 
     // Durable per-message failure counts (declared above ringAdd, which clears
@@ -266,6 +297,14 @@ export async function poll(config, handler) {
     }
 
     const { ids: enumerated, truncated, historyIdById } = history;
+    const reentryOnly = new Set(history.labelRemovedOnly || []);
+    removedNow = new Set(history.removedIds || history.labelRemovedOnly || []);
+    // Nothing to do for this id this run: handled (ringed); junk-screened with no SPAM/TRASH removal in this window
+    // (r2: ANY removal re-enters a screened id, even when the window also re-lists its original messageAdded); or
+    // listed ONLY because it left Spam/Trash without ever having been junk-screened here (r1: never handle normally
+    // handled mail twice; also where a junkScreened eviction would land, hence the counter).
+    const skipId = (id) => ring.has(id) || (junk.has(id) && !removedNow.has(id)) || (!junk.has(id) && reentryOnly.has(id));
+    const doneThisRun = (id) => skipId(id) || screenedThisRun.has(id);
     let messageIds = enumerated;
 
     // Counted, not just warned. A truncated window is no longer lossy (see the
@@ -330,7 +369,7 @@ export async function poll(config, handler) {
         let watermark = null;
         let lowestUnhandled = null;
         for (const rec of order) {
-          if (byRecord.get(rec).every((id) => ring.has(id))) {
+          if (byRecord.get(rec).every(doneThisRun)) {
             if (lowestUnhandled === null) watermark = rec;
           } else if (lowestUnhandled === null || BigInt(rec) < BigInt(lowestUnhandled)) {
             lowestUnhandled = rec;
@@ -366,7 +405,8 @@ export async function poll(config, handler) {
     // overflow we must NOT advance the cursor past the messages we didn't
     // process this run, or they're lost forever; the parked cursor plus the
     // ring re-surfaces exactly the unhandled remainder next run.
-    messageIds = messageIds.filter(id => !ring.has(id));
+    for (const id of messageIds) if (!ring.has(id) && !junk.has(id) && reentryOnly.has(id)) stats.labelRemovedSkippedNotScreened++;
+    messageIds = messageIds.filter(id => !skipId(id));
     const capped = messageIds.length > maxPerRun;
     if (capped) {
       console.warn(`  [${label}] ${messageIds.length} new — capping to ${maxPerRun}; ${messageIds.length - maxPerRun} deferred to next run`);
@@ -398,19 +438,26 @@ export async function poll(config, handler) {
 
         // getHistory no longer filters by INBOX label (a current-state filter
         // hid triage-archived mail from producers entirely) — screen the
-        // non-mail classes here instead. Screened ids join the ring so they
-        // are never refetched. Archived-but-real mail IS processed.
+        // non-mail classes here instead. DRAFT (and unopted SENT) ids join the
+        // ring so they are never refetched. SPAM/TRASH ids are screened but NOT
+        // ringed (#3858 P2): if one later leaves Spam/Trash, history lists it
+        // again (labelRemoved) and it is handled exactly once.
+        // Archived-but-real mail IS processed.
         // SENT is screened too unless this account opted in with ingestSent (#2421).
         const labels = meta.labelIds || [];
         const isSent = labels.includes('SENT');
-        if (labels.some(l => l === 'DRAFT' || l === 'SPAM' || l === 'TRASH') || (isSent && !ingestSent)) {
+        const isJunk = labels.some(l => l === 'SPAM' || l === 'TRASH');
+        if (isJunk || labels.includes('DRAFT') || (isSent && !ingestSent)) {
           // Shadow: classify with the same screens the live path uses below, count, then screen as before.
           // (No cross-account Message-ID dedupe here: a message polled in two shadow accounts counts twice.)
           if (isSent && sentShadow && !labels.some(l => l === 'DRAFT' || l === 'SPAM' || l === 'TRASH')) {
             const wouldSkip = isAutomatedMessage(meta) || (!ingestSelfSent && isSelfOnly(meta, selfSet));
             if (wouldSkip) stats.sentShadowWouldSkip++; else stats.sentShadowWouldIngest++;
           }
-          if (!dryRun) ringAdd(id);
+          if (!dryRun) {
+            if (isJunk && !labels.includes('DRAFT')) screenNoRing(id);
+            else ringAdd(id);
+          }
           continue;
         }
 
@@ -524,6 +571,7 @@ export async function poll(config, handler) {
     }
     if (!dryRun) {
       state.accounts[accountKey].processedIds = ringList.slice(-RING_MAX);
+      state.accounts[accountKey].junkScreened = junkList.slice(-JUNK_MAX);
       // Bounded like processedIds: a message that errors once and is never
       // re-listed (the untruncated path advances regardless of errors) would
       // otherwise leave its entry in state forever, and state.json is rewritten
