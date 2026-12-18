@@ -679,6 +679,28 @@ ${UNIVERSAL_PROMPT.slice(UNIVERSAL_PROMPT.indexOf('Return ONLY valid JSON'))}`;
 // No raw_text echo, so the answer is the structured fields only; far below the streaming threshold.
 const TEXT_MAX_OUTPUT_TOKENS = 8192;
 
+/** True when a parsed redacted-text reply holds at least one extracted value and no `error` key (#3561). raw_text is the
+ * caller's own text (set from knownText) and date_guard is ours, so neither counts. */
+// Keys that carry no extraction on their own: the echo, our own guard marker, the error slot, and the template default.
+const NON_EXTRACTED_KEYS = new Set(['raw_text', 'date_guard', 'error', 'currency']);
+/** A value counts when it holds something: not null/blank/false, and (for arrays/objects) at least one value that counts. */
+function hasValue(v, depth = 0) {
+  if (v == null || v === false) return false;
+  if (typeof v === 'string') return v.trim() !== '';
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (typeof v === 'boolean') return true; // only `true` reaches here
+  if (depth > 4) return true;
+  if (Array.isArray(v)) return v.some((x) => hasValue(x, depth + 1));
+  if (typeof v === 'object') return Object.values(v).some((x) => hasValue(x, depth + 1));
+  return true;
+}
+function hasExtractedFields(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  if (hasValue(parsed.error)) return false;
+  // a `true` flag alone (is_receipt with nothing else) is not an extraction either: require a non-boolean value
+  return Object.entries(parsed).some(([k, v]) => !NON_EXTRACTED_KEYS.has(k) && typeof v !== 'boolean' && hasValue(v));
+}
+
 function piiError(code, message) {
   const e = new Error(message);
   e.code = code;
@@ -731,6 +753,8 @@ export async function extractFromRedactedText({ text, docClass } = {}, opts = {}
     // the call exists only for the structured fields (rawText is the caller's own text): no parseable JSON (an empty
     // reply, a refusal, prose, a reply cut at max_tokens) is a failed extraction, never ok with nothing extracted
     if (!parsed) return fail('api_error', 'unparseable_response');
+    // #3561: parseable but empty ({}, only nulls) or an {error} reply extracted nothing either
+    if (!hasExtractedFields(parsed)) return fail('api_error', 'empty_response');
     return success({ rawText, structured, parsed, usage, cost, pagesStart: 1, pagesExtracted: null, pagesTotal: null, truncated });
   } catch (err) {
     log.error('Redacted-text extraction failed', { error: safeDetail(err?.message) });
