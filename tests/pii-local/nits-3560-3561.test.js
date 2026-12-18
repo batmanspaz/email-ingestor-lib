@@ -114,6 +114,10 @@ describe('#3561a extractFromRedactedText: parseable but empty JSON is a failure'
     ['only nulls', { raw_text: null, document_type: null, vendor: null, line_items: [] }],
     // r1 NIT: the template-shaped empty reply (false flags, currency default, blanks, empty objects) is empty too
     ['template-shaped empty', { raw_text: null, document_type: null, vendor: null, amount: null, is_receipt: false, is_medical: false, requires_response: false, currency: 'USD', signals: [], line_items: [{}], sender_name: '   ', meta: {} }],
+    // #3967: urgency is a template default (like currency), not an extraction
+    ['template-shaped empty with urgency low', { raw_text: null, document_type: null, vendor: null, is_receipt: false, currency: 'USD', urgency: 'low', signals: [] }],
+    // #3967: past the depth cap an empty nest fails closed (no value), not open
+    ['deep empty nest', { raw_text: null, meta: { a: { b: { c: { d: { e: { f: {} } } } } } } }],
   ])('%s -> schema-valid api_error empty_response, cost recorded', async (_n, obj) => {
     mockCreate.mockResolvedValue(reply(obj));
     const { extractFromRedactedText } = await load('ocr.js');
