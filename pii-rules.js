@@ -278,9 +278,8 @@ const LABELLED = [
     name: 'bank_account',
     label: new RegExp(String.raw`(?<![A-Za-z])(?:accounts?|acct\.?|${SLASH_AC}|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|numbers?|#|num\.?))?`, 'gi'),
     value: BANK_VALUE,
-    skipDate: true,
+    skipDate: 'on', // lib#148 r1: only 'account on <date>'; a bare date-shaped value after the label stays masked
     accept: (v) => {
-      if (TOLL_FREE.test(v.trim())) return null; // #3566: 'Account questions? 1-800-772-1213' is a phone
       const d = v.replace(/\D/g, '');
       return d.length >= 6 && d.length <= 17 ? 'bank_account' : null;
     },
@@ -356,7 +355,11 @@ const WORD_FILLER = /^(?:no\.?|numbers?|num\.?|is|on)(?![0-9a-z])/i;
 function valueAfter(s, p, window, valueRe, skipDate = false) {
   let k = p;
   while (k <= p + window && k < s.length) {
-    if (skipDate) { const dl = dateLengthAt(s, k); if (dl) { k += dl; continue; } } // #3566
+    // #3566: skipDate true (SSN): any date; 'on' (account): only after the word 'on' ('account on 12-03-2026')
+    if (skipDate && (skipDate !== 'on' || /(?<![A-Za-z])on(?![A-Za-z])/i.test(s.slice(p, k)))) {
+      const dl = dateLengthAt(s, k);
+      if (dl) { k += dl; continue; }
+    }
     const of = ON_FILE.exec(s.slice(k, k + 48));
     if (of) {
       // A value token that runs past the phrase ('ON-FILE-1234') is the value itself, as on main.
@@ -540,14 +543,17 @@ export function detectPii(text, opts = {}) {
     let leadGroups = 1;
     if (lead === 4) for (let q = 1; q < groups.length && groups[q][0].length === 4; q++) lead += 4;
     // #3566: a carrier tracking number is printed as 4-digit groups joined by ONE space ('9400 1000 0000 0000 0000 00'):
-    // when that single-spaced leading run is longer than 19 digits and starts with 9 (USPS: no card IIN), no group inside
-    // it starts a card. A year before a card ('1980 4111 1111 1111 1111') is not one.
+    // when that single-spaced leading run is a USPS shape, no group inside it without a card IIN starts a card. A year
+    // before a card ('1980 4111 1111 1111 1111') is not one.
     // Any other joiner ('1234-\t4111-1111-1111-1111') keeps the old rule (only the first group is skipped).
     if (groups[0][0].length === 4) {
       while (leadGroups < groups.length && groups[leadGroups][0].length === 4
         && m[0].slice(groups[leadGroups - 1].index + 4, groups[leadGroups].index) === ' ') leadGroups += 1;
     }
-    const tracking = leadGroups * 4 > 19 && /^9/.test(groups[0][0]);
+    // lib#148 r1: only a real USPS shape (9[2-5] prefix, 20 or 22 digits in the whole run), and inside it a group may
+    // still start a card when it starts with a card IIN (2-6): 'Ref 9012 4111 1111 1111 1111' keeps its card.
+    const runDigits = groups.reduce((n, x) => n + x[0].length, 0);
+    const tracking = leadGroups * 4 > 19 && /^9[2-5]/.test(groups[0][0]) && (runDigits === 20 || runDigits === 22);
     // Any group can start a card ('Qty 2 4111...', '2026-11-02 4111 ...'), but only after whitespace (a group after a
     // dash belongs to the number before it) and only card-shaped: a 4-digit group, or one unbroken 13-19 digit group.
     // A run that starts with more than 19 digits of 4-digit groups is a tracking/reference number: left whole.
@@ -555,7 +561,7 @@ export function detectPii(text, opts = {}) {
       const gl = groups[g][0].length;
       if (gl !== 4 && (gl < 13 || gl > 19)) continue;
       if (g > 0 && !/\s/.test(m[0][groups[g].index - 1])) continue;
-      if (tracking && g < leadGroups) continue;
+      if (tracking && g < leadGroups && !/^[2-6]/.test(groups[g][0])) continue;
       // ...unless it starts with a card IIN (2-6): tracking numbers start 9 or 1, so '4111 1111 1111 1111 1228' is a card.
       if (g === 0 && (maskTail || (lead > 19 && !/^[2-6]/.test(groups[0][0])))) continue;
       let d = '';

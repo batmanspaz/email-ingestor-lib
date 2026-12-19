@@ -21,15 +21,15 @@ function added(text) {
   const head = detectPii(text);
   const headKeys = new Set(head.map(key));
   const main = mainDetect(text);
-  // #3566 (deliberate): a main finding that STARTS with a valid date after an SSN / account label ('Account Number
-  // 2026-11-02', 'Account\n2026-11-02\t987-65') read the date as (part of) the value; the rules now pass the date over
-  // and read what follows on its own. Nothing else may go. (l3a-coverage-vs-base still pins every digit outside a date.)
-  const isDateFinding = (f) => dateLengthAt(text, f.start) > 0 && (f.kind === 'bank_account' || f.kind === 'ssn' || f.kind === 'itin');
-  // ...and a value AFTER such a skipped date may now be read by the label (an SSN-shaped value after 'Account No: -
-  // 01/02/1980:' becomes a bank_account): allowed only when head still masks exactly that range.
-  const dateBefore = (f) => { for (let k = Math.max(0, f.start - 64); k < f.start; k++) if (dateLengthAt(text, k)) return true; return false; };
-  const sameRange = (f) => head.some((h) => h.start <= f.start && h.end >= f.end);
-  for (const f of main) if (!headKeys.has(key(f)) && !isDateFinding(f) && !(dateBefore(f) && sameRange(f))) throw new Error(`main finding lost: ${key(f)} in ${JSON.stringify(text)}`);
+  // #3566 (deliberate), lib#148 r1: CHARACTER level, like l3a-coverage-vs-base. A main finding head no longer has is
+  // excused only when every digit of it outside a valid date token is still covered by some head finding (a date after
+  // an SSN label / 'account on' is passed over; the value after it may be re-read under another kind).
+  const date = new Uint8Array(text.length);
+  for (let k = 0; k < text.length; k++) { const l = dateLengthAt(text, k); if (l) date.fill(1, k, k + l); }
+  const cover = new Uint8Array(text.length);
+  for (const h of head) cover.fill(1, h.start, h.end);
+  const onlyDatesLost = (f) => { for (let i = f.start; i < f.end; i++) if (/[0-9]/.test(text[i]) && !date[i] && !cover[i]) return false; return true; };
+  for (const f of main) if (!headKeys.has(key(f)) && !onlyDatesLost(f)) throw new Error(`main finding lost: ${key(f)} in ${JSON.stringify(text)}`);
   const mainKeys = new Set(main.map(key));
   return head.filter((f) => !mainKeys.has(key(f)));
 }
@@ -118,9 +118,15 @@ describe('#3558 pinned negatives: no new claim without a routing / account label
 describe('#3558 differential: every lib main finding is kept; the only additions are glued prefixes', () => {
   const check = (t, fails) => {
     const all = detectPii(t);
-    // #3566: a value read after (or around) a date the rules now pass over ('TIN 01/02/1980\t123456789'; a table cell
-    // that was claimed as a date no longer blocks its label's next value) is a new finding too, and allowed.
-    const afterDate = (f) => { for (let k = Math.max(0, f.start - 64); k < f.end; k++) if (dateLengthAt(t, k)) return true; return false; };
+    // #3566 / lib#148 r1: a new finding is allowed only when a date the rules now pass over ends right before it (at most
+    // 4 filler characters: 'TIN01/02/1980\t123456789'), or it holds a date that used to block it.
+    const afterDate = (f) => {
+      for (let k = Math.max(0, f.start - 16); k < f.end; k++) {
+        const l = dateLengthAt(t, k);
+        if (l && (k >= f.start || (k + l <= f.start && f.start - (k + l) <= 4))) return true;
+      }
+      return false;
+    };
     const extra = added(t).filter((f) => !isGluedPrefix(t, f, all) && !afterDate(f));
     if (extra.length && fails.length < 5) fails.push({ t, extra: extra.map(key) });
   };
@@ -187,5 +193,18 @@ describe('lib#137 T2 r1: the #3738 chain allowance needs an SSN label before the
     const t = 'SSN: 123-45-6789-12 34';
     const f = { kind: 'ssn', start: 5, end: 16 };
     expect(isGluedPrefix(t, f, [f])).toBe(true);
+  });
+});
+
+describe('lib#148 r1 pins: every character lib main masked is still masked (no date / tracking / toll-free excuse)', () => {
+  it.each([
+    'Ref 9012 4111 1111 1111 1111', 'Order 9876 4111 1111 1111 1111', '9400 4111 1111 1111 1111',
+    'Acct 05-01-2019', 'Account 2026-12-03', 'Account 12-03-2026 1234',
+    'Account: 888-123-4567', 'Account # 1-877-555-0123', 'Acct 866 555 0199',
+  ])('%j', (t) => {
+    const cover = new Uint8Array(t.length);
+    for (const f of detectPii(t)) cover.fill(1, f.start, f.end);
+    const lostChars = mainDetect(t).flatMap((f) => [...Array(f.end - f.start).keys()].map((i) => f.start + i)).filter((i) => !cover[i] && /\S/.test(t[i]));
+    expect(lostChars).toEqual([]);
   });
 });
