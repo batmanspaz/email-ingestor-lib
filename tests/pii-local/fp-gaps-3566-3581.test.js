@@ -126,3 +126,29 @@ describe('#3566: the tracking skip never hides a card after a year or a referenc
     expect(vkinds(t)).toContain('card');
   });
 });
+
+// lib#148 Tier-2 r1 FIX-FIRST: a false-positive fix must never turn a value base masked into clear text.
+import { maskText as baseMask } from './support/pii-rules-base-86a7642.mjs';
+describe('lib#148 r1: no new under-masking (each was masked on base 8de524e)', () => {
+  it.each([
+    // F1: the tracking skip must not swallow a card's own groups
+    ['Ref 9012 4111 1111 1111 1111', 'card'],
+    ['Order 9876 4111 1111 1111 1111', 'card'],
+    ['9400 4111 1111 1111 1111', 'card'],
+    // F2: a bare date-shaped value after an ACCOUNT label stays masked (only 'account on <date>' is passed over)
+    ['Acct 05-01-2019', 'bank_account'],
+    ['Account 2026-12-03', 'bank_account'],
+    ['Account 12-03-2026 1234', 'bank_account'],
+    // F3: no toll-free exemption on an account label
+    ['Account: 888-123-4567', 'bank_account'],
+    ['Account # 1-877-555-0123', 'bank_account'],
+    ['Acct 866 555 0199', 'bank_account'],
+  ])('%j stays masked (%s), and the verifier passes the masked text', (t, kind) => {
+    const out = maskText(t);
+    expect(out.findings.map((f) => f.kind)).toContain(kind);
+    expect(out.text.replace(/\[REDACTED-[A-Z-]+\]|X{3}-X{2}-\d{4}|X{4}-X{4}-X{4}-\d{4}/g, '').match(/\d/g)?.length ?? 0)
+      .toBeLessThanOrEqual(baseMask(t).text.replace(/\[REDACTED-[A-Z-]+\]|X{3}-X{2}-\d{4}|X{4}-X{4}-X{4}-\d{4}/g, '').match(/\d/g)?.length ?? 0);
+    expect(verifyRedactedText(out.text, { streetLineCheck: false }).ok).toBe(true);
+    expect(vkinds(t)).toContain(kind);
+  });
+});
