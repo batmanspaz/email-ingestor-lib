@@ -120,10 +120,8 @@ const isItin = (d) => {
 // that would glue the next line's numbers onto a value.
 const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?|[ \t]{1,3})?\d)*(?![0-9])/y;
 const EIN_SHAPE = /^\d{2}-\d{7}$/;
-// #3566: a toll-free number after an SSN label ('Questions about your SSN? Call SSA 1-800-772-1213') is a phone. Only the
-// toll-free prefixes, 3-3-4 with an optional leading 1: an SSN is never 3-3-4, and a generic NANP exemption leaked
-// 'SSN 123-456-7890' (lib#130 r1).
-const TOLL_FREE = /^(?:1[ .-]?)?8(?:00|33|44|55|66|77|88)[ .-]\d{3}[ .-]\d{4}$/;
+// (lib#148 r2: the #3566 toll-free exemption after an SSN label was DROPPED — 'SSN 1-800-772-1213' stays masked as on
+// base; the verifier could not agree on it without new passes where base held.)
 // #3566: a labelled PARTIAL SSN, tried before DIGIT_TOKEN: the last 4 masked ('12345XXXX', '123-45-XXXX', '12345****').
 // A 1-2 digit area ('3-45-6789') is read by DIGIT_TOKEN and accepted below unless it is a valid date.
 const SSN_VALUE = new RegExp(String.raw`(?<![0-9A-Za-z])\d{3}-?\d{2}-?(?:[Xx]{4}|\*{4})(?![0-9A-Za-z*])|${DIGIT_TOKEN.source}`, 'y');
@@ -223,7 +221,6 @@ const LABELLED = [
     skipDate: true,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
-      if (TOLL_FREE.test(v.trim())) return null; // #3566
       if (/(?:[Xx]{4}|\*{4})$/.test(v)) return 'ssn'; // #3566: a labelled partial mask, last 4 hidden
       const d = v.replace(/\D/g, '');
       // #3566: a 1-2 digit area + 2 + 4 ('3-45-6789', '12-34-5678') that is not a date: a partial SSN
@@ -278,7 +275,8 @@ const LABELLED = [
     name: 'bank_account',
     label: new RegExp(String.raw`(?<![A-Za-z])(?:accounts?|acct\.?|${SLASH_AC}|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|numbers?|#|num\.?))?`, 'gi'),
     value: BANK_VALUE,
-    skipDate: 'on', // lib#148 r1: only 'account on <date>'; a bare date-shaped value after the label stays masked
+    // (lib#148 r2: no date skip after an ACCOUNT label: 'account on 12-03-2026' stays masked, as on base)
+    dateFallback: true,
     accept: (v) => {
       const d = v.replace(/\D/g, '');
       return d.length >= 6 && d.length <= 17 ? 'bank_account' : null;
@@ -354,11 +352,12 @@ const ON_FILE = /^on(?:[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)(?:(?:our|your|the
 const WORD_FILLER = /^(?:no\.?|numbers?|num\.?|is|on)(?![0-9a-z])/i;
 function valueAfter(s, p, window, valueRe, skipDate = false) {
   let k = p;
+  let afterDate = false;
   while (k <= p + window && k < s.length) {
-    // #3566: skipDate true (SSN): any date; 'on' (account): only after the word 'on' ('account on 12-03-2026')
-    if (skipDate && (skipDate !== 'on' || /(?<![A-Za-z])on(?![A-Za-z])/i.test(s.slice(p, k)))) {
+    // #3566: SSN-kind labels only: a date right after the label is not (part of) the value ('SSN 12-03-2026 9am').
+    if (skipDate) {
       const dl = dateLengthAt(s, k);
-      if (dl) { k += dl; continue; }
+      if (dl) { k += dl; afterDate = true; continue; }
     }
     const of = ON_FILE.exec(s.slice(k, k + 48));
     if (of) {
@@ -371,7 +370,7 @@ function valueAfter(s, p, window, valueRe, skipDate = false) {
     valueRe.lastIndex = k;
     const m = valueRe.exec(s);
     if (wf && (!m || m[0].length <= wf[0].length)) { k += wf[0].length; continue; } // a value that runs past it stays one
-    if (m) return { start: k, end: k + m[0].length, text: m[0] };
+    if (m) return { start: k, end: k + m[0].length, text: m[0], afterDate };
     const f = FILLER.exec(s.slice(k, k + 32));
     if (!f) return null;
     k += f[0].length;
@@ -435,9 +434,20 @@ export function detectPii(text, opts = {}) {
     return null;
   };
   const tryValue = (spec, start, win) => {
-    const v = valueAfter(s, start, win, spec.value, spec.skipDate);
+    let v = valueAfter(s, start, win, spec.value, spec.skipDate);
+    let r = v ? acceptValue(spec, v) : null;
+    // #3566 / lib#148 r2: an ACCOUNT label reads its value as on base first; only when that reading claims nothing is a
+    // date right after the label passed over to find a value behind it ('Account on 12/03/2026: 12345678'). Purely
+    // additive: whatever base masked is still masked the same way.
+    if (!r && spec.dateFallback) {
+      const v2 = valueAfter(s, start, win, spec.value, true);
+      const r2 = v2 && v2.afterDate ? acceptValue(spec, v2) : null;
+      if (r2) { v = v2; r = r2; }
+    }
     if (!v) return false;
-    const r = acceptValue(spec, v);
+    // lib#148 r2: after a skipped date, a value of 5+ digits is still private ('SSN 01-02-1980 12345678': base masked it
+    // joined to the date); only a short run (an hour, '9am') is left.
+    if (!r && v.afterDate && (v.text.match(/\d/g) || []).length >= 5) r = { kind: 'ssn', end: v.end };
     if (!r || !claim(r.kind, v.start, r.end)) return false;
     // #3738: every further 9-digit link dash-glued to a labelled SSN is the same chain ('-987 65 4321', '-987654321');
     // the walk stops at the first link that is not exactly 9 digits ('-12 34'), which stays as written.
@@ -540,20 +550,9 @@ export function detectPii(text, opts = {}) {
     const maskTail = groups[0][0].length <= 4 && /[X*]-?$/.test(s.slice(Math.max(0, m.index - 2), m.index));
     // Tracking numbers: the LEADING run of 4-digit groups (or the single first group) is longer than 19 digits.
     let lead = groups[0][0].length;
-    let leadGroups = 1;
     if (lead === 4) for (let q = 1; q < groups.length && groups[q][0].length === 4; q++) lead += 4;
-    // #3566: a carrier tracking number is printed as 4-digit groups joined by ONE space ('9400 1000 0000 0000 0000 00'):
-    // when that single-spaced leading run is a USPS shape, no group inside it without a card IIN starts a card. A year
-    // before a card ('1980 4111 1111 1111 1111') is not one.
-    // Any other joiner ('1234-\t4111-1111-1111-1111') keeps the old rule (only the first group is skipped).
-    if (groups[0][0].length === 4) {
-      while (leadGroups < groups.length && groups[leadGroups][0].length === 4
-        && m[0].slice(groups[leadGroups - 1].index + 4, groups[leadGroups].index) === ' ') leadGroups += 1;
-    }
-    // lib#148 r1: only a real USPS shape (9[2-5] prefix, 20 or 22 digits in the whole run), and inside it a group may
-    // still start a card when it starts with a card IIN (2-6): 'Ref 9012 4111 1111 1111 1111' keeps its card.
-    const runDigits = groups.reduce((n, x) => n + x[0].length, 0);
-    const tracking = leadGroups * 4 > 19 && /^9[2-5]/.test(groups[0][0]) && (runDigits === 20 || runDigits === 22);
+    // (lib#148 r2: the #3566 USPS-tracking card skip was DROPPED — every safe form of it still hid Luhn-valid cards.
+    // A tracking run that contains a Luhn-valid 13-19 digit window is over-masked as a card, as on base.)
     // Any group can start a card ('Qty 2 4111...', '2026-11-02 4111 ...'), but only after whitespace (a group after a
     // dash belongs to the number before it) and only card-shaped: a 4-digit group, or one unbroken 13-19 digit group.
     // A run that starts with more than 19 digits of 4-digit groups is a tracking/reference number: left whole.
@@ -561,7 +560,6 @@ export function detectPii(text, opts = {}) {
       const gl = groups[g][0].length;
       if (gl !== 4 && (gl < 13 || gl > 19)) continue;
       if (g > 0 && !/\s/.test(m[0][groups[g].index - 1])) continue;
-      if (tracking && g < leadGroups && !/^[2-6]/.test(groups[g][0])) continue;
       // ...unless it starts with a card IIN (2-6): tracking numbers start 9 or 1, so '4111 1111 1111 1111 1228' is a card.
       if (g === 0 && (maskTail || (lead > 19 && !/^[2-6]/.test(groups[0][0])))) continue;
       let d = '';

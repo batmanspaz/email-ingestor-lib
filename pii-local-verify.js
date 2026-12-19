@@ -154,7 +154,6 @@ const VALUE = {
   // after an SSN label also a 3-2-4 with wider OCR / layout separators: 'SSN: 987:65:4321', '987 = 65 = 4321', '987    65    4321'
   ssn: { re: /(?<!\d)\d(?:[ ._/~-]{0,2}\d){8}(?!\d)|(?<!\d)\d{3}[ ._/~:=-]{1,6}\d{2}[ ._/~:=-]{1,6}\d{4}(?!\d)/g, ok: (v, lab) => !/^\d{2}-\d{7}$/.test(v.trim()) || SSN_WORD.test(lab) },
   routing: { re: /(?<!\d)\d(?:[ -]?\d){8}(?!\d)/g, ok: () => true },
-  // #3566 parity with pii-rules.js: a toll-free phone after an account label is not an account number
   bank_account: { re: /(?<!\d)\d(?:[ -]?\d){5,16}(?!\d)/g, ok: () => true },
   dob: { re: /(?<!\d)(?:\d{1,2}[A-Za-z]{3,9}\d{2,4}|\d{1,2}\s?[/.-]\s?\d{1,2}\s?[/.-]\s?\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2} \d{1,2} \d{4}|\d{8}|\d{1,2}[ -][A-Za-z]{3,9}\.?[ ,-]+\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?!\d)/g, ok: () => true },
   medical_id: { re: /(?<![0-9A-Za-z])(?:[A-Za-z0-9-]{4,24}|[A-Za-z]{0,4} ?\d{3}(?: \d{3}){1,4})(?![0-9A-Za-z])/g, ok: (v) => onlyDigits(v).length >= 3 },
@@ -170,15 +169,13 @@ const SSN_SHAPE = new RegExp(`(?<!\\d)\\d{3}(${SEP})\\d{2}(${SEP})\\d{4}(?!\\d)`
 // Any run of digit groups (separators: up to 8 of space/dot/slash/tilde/dash, or one or two line breaks).
 const CARD_RUN = /(?<!\d)\d+(?:(?:[ ._/~-]{1,8}|[ ]*\n[ ]*(?:\n[ ]*)?)\d+)*(?!\d)/g;
 const LABEL_ONLY_REST = /^[\s:#.()/-]*$/;
-const TOLL_FREE = /^(?:1[ .-]?)?8(?:00|33|44|55|66|77|88)[ .-]\d{3}[ .-]\d{4}$/; // #3566, as pii-rules.js
-// #3566 parity with pii-rules.js: a valid date in an SSN / account label window is not (part of) the value, as
-// the rules pass it over ('SSN 12-03-2026 9am', 'account on 12-03-2026'); blanked, so a value after it is still read.
-const DATE_SKIP_KINDS = new Set(['ssn', 'bank_account']); // bank_account: only after 'on' (lib#148 r1)
+// #3566 parity with pii-rules.js: a valid date in an SSN label window is not (part of) the value, as the rules pass it
+// over ('SSN 12-03-2026 9am'); blanked, so a value after it is still read. SSN-kind labels only (lib#148 r2).
+const DATE_SKIP_KINDS = new Set(['ssn']); // lib#148 r2: SSN-kind labels only
 const WIN_DATE = /(?<![0-9])(?:(\d{1,2})([-\/.])(\d{1,2})\2((?:19|20)\d{2})|((?:19|20)\d{2})([-\/.])(\d{1,2})\6(\d{1,2}))(?![0-9]|[-\/.]\d)/g;
 const monthDay = (m, d) => +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31;
-function blankDates(win, afterOnOnly = false) {
-  return win.replace(WIN_DATE, (m, a, _s1, b, _y, _y2, _s2, mo, da, off) => {
-    if (afterOnOnly && !/(?<![A-Za-z])on(?![A-Za-z])/i.test(win.slice(0, off))) return m;
+function blankDates(win) {
+  return win.replace(WIN_DATE, (m, a, _s1, b, _y, _y2, _s2, mo, da) => {
     const ok = a !== undefined ? monthDay(a, b) || monthDay(b, a) : monthDay(mo, da);
     return ok ? ' '.repeat(m.length) : m;
   });
@@ -265,12 +262,6 @@ export function findPrivateValues(text, again = true) {
   for (const m of folded.matchAll(CARD_RUN)) {
     const groups = [...m[0].matchAll(/\d+/g)].map((g) => ({ d: g[0], i: g.index }));
     const sepAfter = (k) => m[0].slice(groups[k].i + groups[k].d.length, groups[k + 1].i);
-    // #3566 parity with pii-rules.js: a leading run of 4-digit groups joined by ONE space, longer than 19 digits and
-    // starting with 9 (USPS) is a tracking number: no group inside it starts a card ('9400 1000 0000 0000 0000 00').
-    let leadGroups = 1;
-    if (groups[0].d.length === 4) while (leadGroups < groups.length && groups[leadGroups].d.length === 4 && sepAfter(leadGroups - 1) === ' ') leadGroups += 1;
-    const runDigits = groups.reduce((n, x) => n + x.d.length, 0);
-    const tracking = groups[0].d.length === 4 && leadGroups * 4 > 19 && /^9[2-5]/.test(groups[0].d) && (runDigits === 20 || runDigits === 22);
     for (let g = 0; g < groups.length; g++) {
       const gl = groups[g].d.length;
       // card-shaped starts: a 4-digit group, one unbroken 13-19 digit group, or (only with plain-space separators,
@@ -281,7 +272,6 @@ export function findPrivateValues(text, again = true) {
       // its expiry), never an odd start.
       const oddStart = gl >= 5 && gl <= 12 && g + 1 < groups.length && sepAfter(g) === ' ';
       if (gl !== 4 && (gl < 13 || gl > 19) && !oddStart) continue;
-      if (tracking && g < leadGroups && !/^[2-6]/.test(groups[g].d)) continue; // lib#148 r1: a card IIN still starts one
       let d = '';
       let odd = false; // a long or non-space separator between groups: then only 4-4-4-4 / 4-6-5 shapes count
       const seps = new Set();
@@ -325,13 +315,9 @@ export function findPrivateValues(text, again = true) {
       const from = lm.index + lm[0].length;
       // alphanumeric kinds read the raw window (letters matter); the rest read the folded one
       const win = labelWindow(ALNUM_KINDS.has(kind) ? raw : folded, from, kind, lm.index);
-      const src = DATE_SKIP_KINDS.has(kind) ? blankDates(win, kind === 'bank_account') : win;
+      const src = DATE_SKIP_KINDS.has(kind) ? blankDates(win) : win;
       for (const vm of src.matchAll(spec.re)) {
         if (!spec.ok(vm[0], lm[0])) continue;
-        // #3566 / lib#148 r1: a toll-free number right after an SSN label is a phone (the rules' ssn exemption); an
-        // account label whose window reaches across that SSN label to it ('Your account SSN 1-800-772-1213') agrees.
-        // A toll-free value directly after an account label is still an account.
-        if (kind === 'bank_account' && TOLL_FREE.test(vm[0].trim()) && SSN_WORD.test(src.slice(0, vm.index))) continue;
         const key = ALNUM_KINDS.has(kind) ? vm[0].toUpperCase().replace(/[- ]/g, '') : onlyDigits(vm[0]);
         if (kind === 'routing' && key.length !== 9) continue;
         if (kind === 'dl_id' && /^\d{1,2}\/\d/.test(vm[0])) continue; // a date after "DL ... DOB"

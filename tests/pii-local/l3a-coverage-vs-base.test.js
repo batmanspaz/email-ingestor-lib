@@ -3,26 +3,19 @@
 // still be masked by the live pii-rules.js. Idempotence and the fuzz pass even when a value is left in clear, so this
 // is the guard that catches a fail-open. SYNTHETIC values only.
 import { describe, it, expect } from 'vitest';
-import { detectPii, dateLengthAt } from '../../pii-rules.js';
+import { detectPii } from '../../pii-rules.js';
 import { detectPii as baseDetect } from './support/pii-rules-base-86a7642.mjs';
 import { generateCorpus } from './support/synthetic-docs.mjs';
+import { excusedChars } from './support/excused-3566.mjs';
 
-// #3566 (deliberate): a valid DATE right after an SSN / account label is no longer read as (part of) the value
-// ('Account - 2026-11-02', 'SSN 12-03-2026 9am'), so base's mask over a date token may go. Only the date's own characters
-// (and punctuation next to them) are excused; every other letter or digit base masked must still be masked.
-function dateChars(text) {
-  const m = new Uint8Array(text.length);
-  for (let k = 0; k < text.length; k++) { const l = dateLengthAt(text, k); if (l) m.fill(1, k, k + l); }
-  return m;
-}
-
-/** Original-offset characters base masked that head leaves in clear (letters and digits, outside a date token). */
+/** Original-offset characters base masked that head leaves in clear (non-space). lib#148 r2: the only excuse is
+ *  excusedChars() — a valid date (+ a short hour) DIRECTLY after an SSN-kind label (#3566). */
 function lost(text) {
   const head = new Uint8Array(text.length);
   for (const f of detectPii(text)) head.fill(1, f.start, f.end);
-  const date = dateChars(text);
+  const ex = excusedChars(text);
   const out = [];
-  for (const f of baseDetect(text)) for (let i = f.start; i < f.end; i++) if (!head[i] && /[0-9A-Za-z]/.test(text[i]) && !date[i]) out.push(i);
+  for (const f of baseDetect(text)) for (let i = f.start; i < f.end; i++) if (!head[i] && !ex[i] && !/\s/.test(text[i])) out.push(i);
   return out;
 }
 
@@ -76,7 +69,10 @@ describe('#3544 coverage: head masks every character base masked', () => {
       // r2: Luhn-valid 13-19 digit runs (whole, dashed, split before a 3-2-4), 3-2-4 tails with and without '-digit'
       '4111111111111', '4111-1111-1111-1111', '6011000990139424', '4111111111111111111', '4111-1111-', '1234-',
       '987-65-4328', '987-65-4328-5', '987-65-4329-55', '-987-65-4321', 'ABCDEFGHIJ1234-',
-      'Member ID', 'Member ID ', 'Account ', 'Routing ', 'Routing Number', 'Acct #', 'MRN'];
+      'Member ID', 'Member ID ', 'Account ', 'Routing ', 'Routing Number', 'Acct #', 'MRN',
+      // lib#148 r2: toll-free, USPS-shaped runs, 'on file', non-2-6 IIN Luhn-valid runs, SSN-label dates
+      '1-800-772-1213', '888-123-4567', '9400 1000 0000 0000 0000 00', '9301 8171 0000 0000 0014', '9400 9792 0000 1234 5677',
+      'Account on file:', 'Acct (on file)', 'SSN 12-03-2026 9am', '12-03-2026 1234'];
     const seps = [' ', '   ', '\n', '\t', '-', ' - ', ': ', '', ''];
     const fails = [];
     for (let i = 0; i < 60000; i++) {

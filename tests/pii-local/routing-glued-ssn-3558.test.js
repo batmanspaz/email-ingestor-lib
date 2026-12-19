@@ -8,7 +8,8 @@
 // unchanged and the only new findings are that prefix.
 //
 import { describe, it, expect } from 'vitest';
-import { detectPii, maskText, SSN_LABEL_ALTERNATION, dateLengthAt } from '../../pii-rules.js';
+import { detectPii, maskText, SSN_LABEL_ALTERNATION } from '../../pii-rules.js';
+import { excusedChars } from './support/excused-3566.mjs';
 import { detectPii as mainDetect } from './support/pii-rules-main-a92f5fa.mjs';
 import { generateCorpus } from './support/synthetic-docs.mjs';
 import { verifyRedactedText } from '../../pii-local-verify.js';
@@ -21,14 +22,13 @@ function added(text) {
   const head = detectPii(text);
   const headKeys = new Set(head.map(key));
   const main = mainDetect(text);
-  // #3566 (deliberate), lib#148 r1: CHARACTER level, like l3a-coverage-vs-base. A main finding head no longer has is
-  // excused only when every digit of it outside a valid date token is still covered by some head finding (a date after
-  // an SSN label / 'account on' is passed over; the value after it may be re-read under another kind).
-  const date = new Uint8Array(text.length);
-  for (let k = 0; k < text.length; k++) { const l = dateLengthAt(text, k); if (l) date.fill(1, k, k + l); }
+  // #3566 (deliberate), lib#148 r2: CHARACTER level, like l3a-coverage-vs-base. A main finding head no longer has is
+  // excused only when every non-space character of it head leaves clear is in excusedChars() (a date + short hour
+  // directly after an SSN-kind label).
+  const ex = excusedChars(text);
   const cover = new Uint8Array(text.length);
   for (const h of head) cover.fill(1, h.start, h.end);
-  const onlyDatesLost = (f) => { for (let i = f.start; i < f.end; i++) if (/[0-9]/.test(text[i]) && !date[i] && !cover[i]) return false; return true; };
+  const onlyDatesLost = (f) => { for (let i = f.start; i < f.end; i++) if (/\S/.test(text[i]) && !ex[i] && !cover[i]) return false; return true; };
   for (const f of main) if (!headKeys.has(key(f)) && !onlyDatesLost(f)) throw new Error(`main finding lost: ${key(f)} in ${JSON.stringify(text)}`);
   const mainKeys = new Set(main.map(key));
   return head.filter((f) => !mainKeys.has(key(f)));
@@ -118,15 +118,10 @@ describe('#3558 pinned negatives: no new claim without a routing / account label
 describe('#3558 differential: every lib main finding is kept; the only additions are glued prefixes', () => {
   const check = (t, fails) => {
     const all = detectPii(t);
-    // #3566 / lib#148 r1: a new finding is allowed only when a date the rules now pass over ends right before it (at most
-    // 4 filler characters: 'TIN01/02/1980\t123456789'), or it holds a date that used to block it.
-    const afterDate = (f) => {
-      for (let k = Math.max(0, f.start - 16); k < f.end; k++) {
-        const l = dateLengthAt(t, k);
-        if (l && (k >= f.start || (k + l <= f.start && f.start - (k + l) <= 4))) return true;
-      }
-      return false;
-    };
+    // #3566 / lib#148 r2: a new finding is allowed only right after an excused SSN-label date (at most 4 filler chars:
+    // 'TIN01/02/1980\t123456789'), or behind a date an account label now passes over when base claimed nothing.
+    const ex = excusedChars(t);
+    const afterDate = (f) => { for (let k = f.start - 1; k >= Math.max(0, f.start - 5); k--) if (ex[k]) return true; return /\d{1,4}[-\/.]\d{1,2}[-\/.]\d{1,4}[^0-9]{0,6}$/.test(t.slice(Math.max(0, f.start - 20), f.start)); };
     const extra = added(t).filter((f) => !isGluedPrefix(t, f, all) && !afterDate(f));
     if (extra.length && fails.length < 5) fails.push({ t, extra: extra.map(key) });
   };

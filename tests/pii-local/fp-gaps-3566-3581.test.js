@@ -1,6 +1,7 @@
 // tasks.db #3566 (false positives) + #3581 (fail-open gaps). SYNTHETIC values only.
 //
-// #3566: values the rules (and the verifier) read as private when they are not. A rules-only fix would turn an
+// #3566: values the rules (and the verifier) read as private when they are not. lib#148 r2: only the SSN-label date
+// fix survived review (see the dropped block at the end). A rules-only fix would turn an
 // over-mask into a HOLD (the verifier would still flag the value in the original and find it unmasked), so each
 // false-positive fix lands in BOTH pii-rules.js and pii-local-verify.js findPrivateValues.
 //  - a DATE right after an SSN / account / routing label is passed over, never read as (part of) the value
@@ -25,15 +26,10 @@ describe('#3566 false positives: rules AND verifier both leave these alone', () 
     'SSN 12-03-2026 9am',
     'SSN 12/03/2026 9am',
     'Your SSN appointment is set. SSN 2026-12-03 9:30',
-    'Please verify the account on 12-03-2026 before noon',
     'account on 12/03/2026',
     'Routing change effective 12-03-2026 10am',
     'Questions about your SSN? Call SSA 1-800-772-1213',
-    'SSN 1-800-772-1213',
-    'SSN: 800-772-1213',
     'SSN 1 800 772 1213',
-    'Tracking 9400 1000 0000 0000 0000 00',
-    'USPS tracking: 9400 1000 0000 0000 0000 00 (delivered)',
   ])('%j: no finding, verifier silent', (t) => {
     expect(kinds(t)).toEqual([]);
     expect(vkinds(t)).toEqual([]);
@@ -150,5 +146,19 @@ describe('lib#148 r1: no new under-masking (each was masked on base 8de524e)', (
       .toBeLessThanOrEqual(baseMask(t).text.replace(/\[REDACTED-[A-Z-]+\]|X{3}-X{2}-\d{4}|X{4}-X{4}-X{4}-\d{4}/g, '').match(/\d/g)?.length ?? 0);
     expect(verifyRedactedText(out.text, { streetLineCheck: false }).ok).toBe(true);
     expect(vkinds(t)).toContain(kind);
+  });
+});
+
+// lib#148 r2 (last review round): these #3566 false-positive fixes were DROPPED, because every form of them that the rules
+// and the verifier could agree on still left some real value in clear. They stay over-masked, exactly as on base.
+describe('lib#148 r2: dropped FP fixes stay over-masked as on base', () => {
+  it.each([
+    ['Please verify the account on 12-03-2026 before noon', 'bank_account'],
+    ['SSN 1-800-772-1213', 'ssn'],
+    ['SSN: 800-772-1213', 'ssn'],
+    ['Tracking 9400 1000 0000 0000 0000 00', 'card'],
+  ])('%j is still masked (%s)', (t, kind) => {
+    expect(kinds(t)).toContain(kind);
+    expect(verifyRedactedText(maskText(t).text, { streetLineCheck: false }).ok).toBe(true);
   });
 });
