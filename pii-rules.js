@@ -120,6 +120,30 @@ const isItin = (d) => {
 // that would glue the next line's numbers onto a value.
 const DIGIT_TOKEN = /(?<![0-9A-Za-z])\d(?:(?:[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?|[ \t]{1,3})?\d)*(?![0-9])/y;
 const EIN_SHAPE = /^\d{2}-\d{7}$/;
+// #3566: a toll-free number after an SSN label ('Questions about your SSN? Call SSA 1-800-772-1213') is a phone. Only the
+// toll-free prefixes, 3-3-4 with an optional leading 1: an SSN is never 3-3-4, and a generic NANP exemption leaked
+// 'SSN 123-456-7890' (lib#130 r1).
+const TOLL_FREE = /^(?:1[ .-]?)?8(?:00|33|44|55|66|77|88)[ .-]\d{3}[ .-]\d{4}$/;
+// #3566: a labelled PARTIAL SSN, tried before DIGIT_TOKEN: the last 4 masked ('12345XXXX', '123-45-XXXX', '12345****').
+// A 1-2 digit area ('3-45-6789') is read by DIGIT_TOKEN and accepted below unless it is a valid date.
+const SSN_VALUE = new RegExp(String.raw`(?<![0-9A-Za-z])\d{3}-?\d{2}-?(?:[Xx]{4}|\*{4})(?![0-9A-Za-z*])|${DIGIT_TOKEN.source}`, 'y');
+// #3581: a dotted account number ('Acct 9876.5432', '123.456.789'): groups of 3+ digits only, so an amount ('1234.56')
+// never reads as one.
+const BANK_VALUE = new RegExp(String.raw`(?<![0-9A-Za-z])\d{3,}(?:\.\d{3,})+(?![0-9]|\.\d)|${DIGIT_TOKEN.source}`, 'y');
+// #3566: a DATE right after an SSN / account label ('SSN 12-03-2026 9am', 'account on 12-03-2026') is passed over, never read as (part
+// of) the value. M-D-YYYY / D-M-YYYY / YYYY-M-D with - / . separators, a 19xx / 20xx year, a valid month and day, and not
+// glued to more digits ('12-03-2026-1234' is still one value).
+const DATE_AT = /(?<![0-9])(?:(\d{1,2})([-\/.])(\d{1,2})\2((?:19|20)\d{2})|((?:19|20)\d{2})([-\/.])(\d{1,2})\6(\d{1,2}))(?![0-9]|[-\/.]\d)/y;
+const monthDay = (m, d) => +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31;
+/** Length of a valid date starting exactly at s[k], else 0. */
+export function dateLengthAt(s, k) {
+  DATE_AT.lastIndex = k;
+  const m = DATE_AT.exec(s);
+  if (!m) return 0;
+  const ok = m[1] !== undefined ? monthDay(m[1], m[3]) || monthDay(m[3], m[1]) : monthDay(m[7], m[8]);
+  return ok ? m[0].length : 0;
+}
+const isDate = (v) => dateLengthAt(v, 0) === v.length && v.length > 0;
 // #3738: a labelled SSN's leading 9 digits right before a dash, and one dash-glued 9-digit link after it (a link may
 // mix its separators: '-987-65 4321'; a lead may too: '123-45 6789', '123  45  6789', T2 r1).
 const SSN_GLUED_LEAD = /^(?:\d{3}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{2}(?:[ \t]{0,3}-[ \t]{0,3}|[ \t]{1,3})\d{4}|\d{9})(?=[ \t]{0,3}-[ \t]{0,3}(?:\n[ \t]*)?\d)/;
@@ -168,7 +192,8 @@ const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)
 // splits text on '/' (Intake's key-normalised pass) keeps exactly these whole. No other label holds a '/'.
 const SLASH_SSN_ITIN = String.raw`ssn[ \t]*\/[ \t]*itin`;
 const SLASH_AC = String.raw`a\/c`;
-export const SLASH_LABEL_SOURCES = Object.freeze([SLASH_SSN_ITIN, SLASH_AC]);
+const SLASH_MEMBER_CARD = String.raw`member[ \t]*id[ \t]*\/[ \t]*card`; // #3581: 'Member ID/Card #: XYZ12345'
+export const SLASH_LABEL_SOURCES = Object.freeze([SLASH_SSN_ITIN, SLASH_AC, SLASH_MEMBER_CARD]);
 const LW = String.raw`(?:[ \t]*\r?\n[ \t]*|[ \t]+)`; // one or more
 const LW0 = String.raw`(?:[ \t-]*\r?\n[ \t-]*|[ \t-]*)`; // zero or more (a '-' allowed: 'Soc-Sec-No')
 export const SSN_LABEL_ALTERNATION = [
@@ -187,17 +212,22 @@ export const SSN_LABEL_ALTERNATION = [
 const LABELLED = [
   {
     name: 'medical_id',
-    label: /(?<![A-Za-z])(?:member[ \t]*(?:id|#|no\.?|number)|subscriber[ \t]*(?:id|#|no\.?|number)|group[ \t]*(?:no\.?|number|#|id)|claim[ \t]*(?:no\.?|number|#|id)|mrn|medical[ \t]+record[ \t]*(?:no\.?|number|#)?|patient[ \t]+account[ \t]*(?:no\.?|number|#)?|rx[ \t]*(?:#|no\.?|number)|prescription[ \t]*(?:#|no\.?|number)|(?:medicare[ \t]+)?mbi)(?![a-z])/gi,
+    label: new RegExp(String.raw`(?<![A-Za-z])(?:(?:${SLASH_MEMBER_CARD}|member[ \t]*id[ \t]*card)(?:[ \t]*(?:#|no\.?|number))?|member[ \t]*(?:id|#|no\.?|number)|subscriber[ \t]*(?:id|#|no\.?|number)|group[ \t]*(?:no\.?|number|#|id)|claim[ \t]*(?:no\.?|number|#|id)|mrn|medical[ \t]+record[ \t]*(?:no\.?|number|#)?|patient[ \t]+account[ \t]*(?:no\.?|number|#)?|rx[ \t]*(?:#|no\.?|number)|prescription[ \t]*(?:#|no\.?|number)|(?:medicare[ \t]+)?mbi)(?![a-z])`, 'gi'),
     value: /(?<![0-9A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?![0-9A-Za-z])/y,
     accept: (v) => ((v.match(/\d/g) ?? []).length >= 3 && v.length >= 4 && v.length <= 24 ? 'medical_id' : null),
   },
   {
     name: 'ssn',
     label: new RegExp(`(?<![A-Za-z])(?:${SSN_LABEL_ALTERNATION})(?![a-z])`, 'gi'),
-    value: DIGIT_TOKEN,
+    value: SSN_VALUE,
+    skipDate: true,
     accept: (v) => {
       if (EIN_SHAPE.test(v.replace(/[ \t\n]/g, ''))) return null; // a payer's EIN after a TIN label stays visible
+      if (TOLL_FREE.test(v.trim())) return null; // #3566
+      if (/(?:[Xx]{4}|\*{4})$/.test(v)) return 'ssn'; // #3566: a labelled partial mask, last 4 hidden
       const d = v.replace(/\D/g, '');
+      // #3566: a 1-2 digit area + 2 + 4 ('3-45-6789', '12-34-5678') that is not a date: a partial SSN
+      if (/^\d{1,2}-\d{2}-\d{4}$/.test(v.trim()) && !isDate(v.trim())) return 'ssn';
       if (d.length < 9) return null; // "SSN ending in 6789", already-masked forms
       return d.length === 9 && isItin(d) ? 'itin' : 'ssn';
     },
@@ -217,8 +247,9 @@ const LABELLED = [
   },
   {
     name: 'dob',
-    label: /(?<![A-Za-z])(?:date[ \t]+of[ \t]+birth|birth[ \t]*(?:date|day)|dob|d\.o\.b\.|born)(?![a-z])/gi,
-    value: /(?<![0-9])(?:\d{1,2}[ \t]?[\/.-][ \t]?\d{1,2}[ \t]?[\/.-][ \t]?(?:\d{4}|\d{2})|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{4})(?![0-9])/iy,
+    label: /(?<![A-Za-z])(?:date[ \t_]*of[ \t_]*birth|birth[ \t]*(?:date|day)|dob|d\.o\.b\.|born)(?![a-z])/gi,
+    // #3581: also an undelimited YYYYMMDD / MMDDYYYY ('dob=19801203')
+    value: /(?<![0-9])(?:(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:19|20)\d{2}|\d{1,2}[ \t]?[\/.-][ \t]?\d{1,2}[ \t]?[\/.-][ \t]?(?:\d{4}|\d{2})|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{4})(?![0-9])/iy,
     accept: () => 'dob',
   },
   {
@@ -246,8 +277,10 @@ const LABELLED = [
   {
     name: 'bank_account',
     label: new RegExp(String.raw`(?<![A-Za-z])(?:accounts?|acct\.?|${SLASH_AC}|dan)(?![a-z])(?![ \t]*(?:ending|ends|last))(?:[ \t]*(?:no\.?|numbers?|#|num\.?))?`, 'gi'),
-    value: DIGIT_TOKEN,
+    value: BANK_VALUE,
+    skipDate: true,
     accept: (v) => {
+      if (TOLL_FREE.test(v.trim())) return null; // #3566: 'Account questions? 1-800-772-1213' is a phone
       const d = v.replace(/\D/g, '');
       return d.length >= 6 && d.length <= 17 ? 'bank_account' : null;
     },
@@ -303,7 +336,8 @@ function createClaims() {
 // Between a label and its value only punctuation, whitespace and filler words may appear ("No.", "number", "is").
 // Anything else (a word, another label) ends the search: looking further is how values bleed between fields.
 // A short bracketed qualifier counts as filler: 'Social Security No. (SSN):', 'Date of Birth (MM/DD/YYYY):'.
-const FILLER = /^(?:[\s:#.|$\-]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z])|num\.?(?![a-z])|is(?![a-z])|on(?![a-z]))/i;
+// #3581: markdown bold, '=' and '/' too ('**Account Number:** ...', 'dob=...', 'DOB/...').
+const FILLER = /^(?:[\s:#.|$\-*=\/]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z])|num\.?(?![a-z])|is(?![a-z])|on(?![a-z]))/i;
 
 // #3609: 'Account on file: 12345678'. An 'on file' / 'on record' phrase between a label and its value is skipped
 // BEFORE the value regex runs (medical_id's value regex would otherwise read the word 'on' as its value and give up).
@@ -316,9 +350,13 @@ const FILLER = /^(?:[\s:#.|$\-]|\([^)\n]{0,24}\)|no\.?(?![a-z])|numbers?(?![a-z]
 const ON_FILE = /^on(?:[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)(?:(?:our|your|the|my)[ \t]+)?(?:file|records?)(?:[ \t]+with[ \t]+(?:us|you))?(?![0-9a-z])(?=[ \t]*(?:\([^)\n]{0,24}\)[ \t]*)?(?:(?:[:#|-][ \t]*)+(?:\r?\n[ \t]*){0,2})?[0-9A-Za-z$#])/i;
 
 /** The value starting within `window` folded chars after p, or null. */
-function valueAfter(s, p, window, valueRe) {
+// #3581: a filler word the value regex would read as the value ('MRN No 1234567': medical_id's alphanumeric value regex
+// took 'No' and gave up).
+const WORD_FILLER = /^(?:no\.?|numbers?|num\.?|is|on)(?![0-9a-z])/i;
+function valueAfter(s, p, window, valueRe, skipDate = false) {
   let k = p;
   while (k <= p + window && k < s.length) {
+    if (skipDate) { const dl = dateLengthAt(s, k); if (dl) { k += dl; continue; } } // #3566
     const of = ON_FILE.exec(s.slice(k, k + 48));
     if (of) {
       // A value token that runs past the phrase ('ON-FILE-1234') is the value itself, as on main.
@@ -326,8 +364,10 @@ function valueAfter(s, p, window, valueRe) {
       const vm = valueRe.exec(s);
       if (!vm || vm[0].length <= of[0].replace(/\s+$/, '').length) { k += of[0].length; continue; }
     }
+    const wf = WORD_FILLER.exec(s.slice(k, k + 12));
     valueRe.lastIndex = k;
     const m = valueRe.exec(s);
+    if (wf && (!m || m[0].length <= wf[0].length)) { k += wf[0].length; continue; } // a value that runs past it stays one
     if (m) return { start: k, end: k + m[0].length, text: m[0] };
     const f = FILLER.exec(s.slice(k, k + 32));
     if (!f) return null;
@@ -392,7 +432,7 @@ export function detectPii(text, opts = {}) {
     return null;
   };
   const tryValue = (spec, start, win) => {
-    const v = valueAfter(s, start, win, spec.value);
+    const v = valueAfter(s, start, win, spec.value, spec.skipDate);
     if (!v) return false;
     const r = acceptValue(spec, v);
     if (!r || !claim(r.kind, v.start, r.end)) return false;
@@ -497,7 +537,17 @@ export function detectPii(text, opts = {}) {
     const maskTail = groups[0][0].length <= 4 && /[X*]-?$/.test(s.slice(Math.max(0, m.index - 2), m.index));
     // Tracking numbers: the LEADING run of 4-digit groups (or the single first group) is longer than 19 digits.
     let lead = groups[0][0].length;
+    let leadGroups = 1;
     if (lead === 4) for (let q = 1; q < groups.length && groups[q][0].length === 4; q++) lead += 4;
+    // #3566: a carrier tracking number is printed as 4-digit groups joined by ONE space ('9400 1000 0000 0000 0000 00'):
+    // when that single-spaced leading run is longer than 19 digits and starts with 9 (USPS: no card IIN), no group inside
+    // it starts a card. A year before a card ('1980 4111 1111 1111 1111') is not one.
+    // Any other joiner ('1234-\t4111-1111-1111-1111') keeps the old rule (only the first group is skipped).
+    if (groups[0][0].length === 4) {
+      while (leadGroups < groups.length && groups[leadGroups][0].length === 4
+        && m[0].slice(groups[leadGroups - 1].index + 4, groups[leadGroups].index) === ' ') leadGroups += 1;
+    }
+    const tracking = leadGroups * 4 > 19 && /^9/.test(groups[0][0]);
     // Any group can start a card ('Qty 2 4111...', '2026-11-02 4111 ...'), but only after whitespace (a group after a
     // dash belongs to the number before it) and only card-shaped: a 4-digit group, or one unbroken 13-19 digit group.
     // A run that starts with more than 19 digits of 4-digit groups is a tracking/reference number: left whole.
@@ -505,6 +555,7 @@ export function detectPii(text, opts = {}) {
       const gl = groups[g][0].length;
       if (gl !== 4 && (gl < 13 || gl > 19)) continue;
       if (g > 0 && !/\s/.test(m[0][groups[g].index - 1])) continue;
+      if (tracking && g < leadGroups) continue;
       // ...unless it starts with a card IIN (2-6): tracking numbers start 9 or 1, so '4111 1111 1111 1111 1228' is a card.
       if (g === 0 && (maskTail || (lead > 19 && !/^[2-6]/.test(groups[0][0])))) continue;
       let d = '';
@@ -576,7 +627,7 @@ export function detectPii(text, opts = {}) {
     if (ssnStarts.size) {
       for (const spec of GLUED_PREFIX_SPECS) {
         for (const lm of s.matchAll(spec.label)) {
-          const v = valueAfter(s, lm.index + lm[0].length, window, spec.value);
+          const v = valueAfter(s, lm.index + lm[0].length, window, spec.value, spec.skipDate);
           if (!v) continue;
           for (const dm of v.text.matchAll(/[ \t]*-[ \t]*(?:\n[ \t]*)?/g)) { // DIGIT_TOKEN's dash joiner
             const next = v.start + dm.index + dm[0].length;
@@ -632,6 +683,7 @@ export function detectPii(text, opts = {}) {
 
 export function maskFor(kind, foldedValue) {
   const d = foldedValue.replace(/\D/g, '');
+  if ((kind === 'ssn' || kind === 'itin') && /(?:[Xx]{4}|\*{4})$/.test(foldedValue)) return 'XXX-XX-XXXX'; // #3566 partial
   if (kind === 'ssn' || kind === 'itin') return `XXX-XX-${d.slice(-4)}`;
   if (kind === 'card') return `XXXX-XXXX-XXXX-${d.slice(-4)}`;
   return FIXED_MASK[kind];

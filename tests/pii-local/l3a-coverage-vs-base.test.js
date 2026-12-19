@@ -3,16 +3,26 @@
 // still be masked by the live pii-rules.js. Idempotence and the fuzz pass even when a value is left in clear, so this
 // is the guard that catches a fail-open. SYNTHETIC values only.
 import { describe, it, expect } from 'vitest';
-import { detectPii } from '../../pii-rules.js';
+import { detectPii, dateLengthAt } from '../../pii-rules.js';
 import { detectPii as baseDetect } from './support/pii-rules-base-86a7642.mjs';
 import { generateCorpus } from './support/synthetic-docs.mjs';
 
-/** Original-offset characters base masked that head leaves in clear (non-space only). */
+// #3566 (deliberate): a valid DATE right after an SSN / account label is no longer read as (part of) the value
+// ('Account - 2026-11-02', 'SSN 12-03-2026 9am'), so base's mask over a date token may go. Only the date's own characters
+// (and punctuation next to them) are excused; every other letter or digit base masked must still be masked.
+function dateChars(text) {
+  const m = new Uint8Array(text.length);
+  for (let k = 0; k < text.length; k++) { const l = dateLengthAt(text, k); if (l) m.fill(1, k, k + l); }
+  return m;
+}
+
+/** Original-offset characters base masked that head leaves in clear (letters and digits, outside a date token). */
 function lost(text) {
   const head = new Uint8Array(text.length);
   for (const f of detectPii(text)) head.fill(1, f.start, f.end);
+  const date = dateChars(text);
   const out = [];
-  for (const f of baseDetect(text)) for (let i = f.start; i < f.end; i++) if (!head[i] && !/\s/.test(text[i])) out.push(i);
+  for (const f of baseDetect(text)) for (let i = f.start; i < f.end; i++) if (!head[i] && /[0-9A-Za-z]/.test(text[i]) && !date[i]) out.push(i);
   return out;
 }
 

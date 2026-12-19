@@ -115,3 +115,14 @@ describe('#3581 gaps: the rules now mask what the verifier already flagged', () 
     expect(maskText(t).text).toBe(t);
   });
 });
+
+describe('#3566: the tracking skip never hides a card after a year or a reference', () => {
+  it.each([
+    ['01/02/1980 4111 1111 1111 1111', '01/02/1980 XXXX-XXXX-XXXX-1111'],
+    ['1980 4111 1111 1111 1111', '1980 XXXX-XXXX-XXXX-1111'],
+    ['1234-\t4111-1111-1111-1111', '1234-\tXXXX-XXXX-XXXX-1111'],
+  ])('%j -> %j', (t, want) => {
+    expect(maskText(t).text).toBe(want);
+    expect(vkinds(t)).toContain('card');
+  });
+});

@@ -8,7 +8,7 @@
 // unchanged and the only new findings are that prefix.
 //
 import { describe, it, expect } from 'vitest';
-import { detectPii, maskText, SSN_LABEL_ALTERNATION } from '../../pii-rules.js';
+import { detectPii, maskText, SSN_LABEL_ALTERNATION, dateLengthAt } from '../../pii-rules.js';
 import { detectPii as mainDetect } from './support/pii-rules-main-a92f5fa.mjs';
 import { generateCorpus } from './support/synthetic-docs.mjs';
 import { verifyRedactedText } from '../../pii-local-verify.js';
@@ -21,7 +21,15 @@ function added(text) {
   const head = detectPii(text);
   const headKeys = new Set(head.map(key));
   const main = mainDetect(text);
-  for (const f of main) if (!headKeys.has(key(f))) throw new Error(`main finding lost: ${key(f)} in ${JSON.stringify(text)}`);
+  // #3566 (deliberate): a main finding that STARTS with a valid date after an SSN / account label ('Account Number
+  // 2026-11-02', 'Account\n2026-11-02\t987-65') read the date as (part of) the value; the rules now pass the date over
+  // and read what follows on its own. Nothing else may go. (l3a-coverage-vs-base still pins every digit outside a date.)
+  const isDateFinding = (f) => dateLengthAt(text, f.start) > 0 && (f.kind === 'bank_account' || f.kind === 'ssn' || f.kind === 'itin');
+  // ...and a value AFTER such a skipped date may now be read by the label (an SSN-shaped value after 'Account No: -
+  // 01/02/1980:' becomes a bank_account): allowed only when head still masks exactly that range.
+  const dateBefore = (f) => { for (let k = Math.max(0, f.start - 64); k < f.start; k++) if (dateLengthAt(text, k)) return true; return false; };
+  const sameRange = (f) => head.some((h) => h.start <= f.start && h.end >= f.end);
+  for (const f of main) if (!headKeys.has(key(f)) && !isDateFinding(f) && !(dateBefore(f) && sameRange(f))) throw new Error(`main finding lost: ${key(f)} in ${JSON.stringify(text)}`);
   const mainKeys = new Set(main.map(key));
   return head.filter((f) => !mainKeys.has(key(f)));
 }
@@ -110,7 +118,10 @@ describe('#3558 pinned negatives: no new claim without a routing / account label
 describe('#3558 differential: every lib main finding is kept; the only additions are glued prefixes', () => {
   const check = (t, fails) => {
     const all = detectPii(t);
-    const extra = added(t).filter((f) => !isGluedPrefix(t, f, all));
+    // #3566: a value read after (or around) a date the rules now pass over ('TIN 01/02/1980\t123456789'; a table cell
+    // that was claimed as a date no longer blocks its label's next value) is a new finding too, and allowed.
+    const afterDate = (f) => { for (let k = Math.max(0, f.start - 64); k < f.end; k++) if (dateLengthAt(t, k)) return true; return false; };
+    const extra = added(t).filter((f) => !isGluedPrefix(t, f, all) && !afterDate(f));
     if (extra.length && fails.length < 5) fails.push({ t, extra: extra.map(key) });
   };
 
