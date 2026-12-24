@@ -432,6 +432,16 @@ const fail = (failureReason, detail) => ({
 });
 
 /**
+ * The reply's text: every text block joined, read by type and never by position (#4126). A model that thinks first puts
+ * a thinking block at content[0], so content[0].text was undefined and the document read as blank with ok:true.
+ * '' means the reply held no text; the callers report that as a failure.
+ */
+function replyText(response) {
+  const blocks = Array.isArray(response?.content) ? response.content : [];
+  return blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('');
+}
+
+/**
  * Every success carries all four completeness fields, always.
  *
  * They used to be spread conditionally, so on the common path they were ABSENT
@@ -575,7 +585,8 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
     const cost = costTracker.record(usage, OCR_MODEL);
     log.info(`OCR cost: $${(cost || 0).toFixed(4)} — ${filename}`);
 
-    const text = response.content[0]?.text || '';
+    const text = replyText(response);
+    if (!text.trim()) { log.error(`OCR reply held no text for ${filename}`); return fail('api_error', 'empty_response'); }
     const truncated = response.stop_reason === 'max_tokens';
     const { rawText, structured, parsed } = parseOcrResponse(text, filename, log, { truncated });
 
@@ -655,7 +666,8 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
     const cost = costTracker.record(usage, OCR_MODEL);
     log.info(`Image OCR cost: $${(cost || 0).toFixed(4)} — ${filename}`);
 
-    const text = response.content[0]?.text || '';
+    const text = replyText(response);
+    if (!text.trim()) { log.error(`OCR reply held no text for ${filename}`); return fail('api_error', 'empty_response'); }
     const truncated = response.stop_reason === 'max_tokens';
     const { rawText, structured, parsed } = parseOcrResponse(text, filename, log, { truncated });
 
@@ -747,7 +759,7 @@ export async function extractFromRedactedText({ text, docClass } = {}, opts = {}
     const usage = response.usage || {};
     const cost = costTracker.record(usage, OCR_MODEL);
     log.info(`Redacted-text extraction cost: $${(cost || 0).toFixed(4)} (${docClass})`);
-    const out = response.content?.[0]?.text || '';
+    const out = replyText(response);
     const truncated = response.stop_reason === 'max_tokens';
     const { rawText, structured, parsed } = parseOcrResponse(out, `redacted-text (${docClass})`, log, { truncated, knownText: text });
     // the call exists only for the structured fields (rawText is the caller's own text): no parseable JSON (an empty
