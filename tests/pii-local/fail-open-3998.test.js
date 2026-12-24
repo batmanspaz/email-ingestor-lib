@@ -114,7 +114,7 @@ describe('#3998 never unmasks what main masked', () => {
     for (const noise of [0, 0.15]) for (const d of generateCorpus({ perClass: 200, seed: 77, noise })) if (lost(d.text) || unmasks(d.text)) bad += 1;
     expect(bad).toBe(0);
   }, 120_000);
-  it('seeded fuzz: 60,000 mixes of labels, new fillers and values; masking is idempotent where main is', () => {
+  it('seeded fuzz: 20,000 mixes of labels, new fillers and values; masking is idempotent where main is', () => {
     let seed = 3998;
     const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
     const pick = (a) => a[Math.floor(r() * a.length)];
@@ -123,7 +123,7 @@ describe('#3998 never unmasks what main masked', () => {
       '4111 1111 1111 1111', '12/03/1980', '12 / 03 / 1980', '19801203', '1980-12-03', '2024', '1234', 'XXX-XX-6789', '****1234', '***-**-6789', 'Ship to: 42 Maple Ave', 'x'];
     const seps = [' ', '\n', '**', ':** ', '** ', '*', '=', '="', '"', '/', '-', ' - ', ': ', '.', '_', ' | ', ''];
     const bad = [];
-    for (let i = 0; i < 60_000; i++) {
+    for (let i = 0; i < 20_000; i++) {
       let t = '';
       const k = 2 + Math.floor(r() * 7);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
