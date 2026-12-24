@@ -336,6 +336,85 @@ function valueAfter(s, p, window, valueRe) {
   return null;
 }
 
+// ── 3h. The fail-open pass (#3998, from #3581) ──────────────────────────────────────────────────────────
+// Labelled values the rules above leave readable because of what stands between label and value ('**Account:** 123456',
+// 'dob=/12/03/1980', '"account": "123456"', 'MRN No 123456') or how the value is written ('9876.5432', '19801203').
+// It is a separate pass, run after everything else, that claims only what is still clear. Loosening the rules in place
+// (lib#148) let a wider value replace a narrower claim and uncovered digits; adding claims at the end cannot.
+const EXTRA_FILLER = /^(?:[\s:#.|$\-="'`]|\([^)\n]{0,24}\)|_?(?:no\.?|numbers?|num\.?)(?![a-z0-9-])|(?:is|on)(?![a-z])|value(?=[ \t]*=))/i;
+const EXTRA_ON_FILE = /^on[ \t-]+(?:file|records?)(?=[ \t*]*[:=])/i; // '**Account on file:** ...'
+const EXTRA_DOB = {
+  name: 'dob',
+  slash: true, // only here: '/account/12345678' and '/dl/20241201' are URL paths
+  label: /(?<![A-Za-z])(?:date[ \t_-]*of[ \t_-]*birth|birth[ \t_-]*(?:date|day)|dob|d\.o\.b\.?|born)(?![a-z])/gi,
+  value: /(?<![0-9])(?:\d{1,2}[ \t]{0,3}[\/.-][ \t]{0,3}\d{1,2}[ \t]{0,3}[\/.-][ \t]{0,3}(?:\d{4}|\d{2})|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+\d{4}|(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:19|20)\d\d)(?![0-9])/iy,
+  accept: () => 'dob',
+};
+const BANK_SPEC = LABELLED.find((spec) => spec.name === 'bank_account');
+// Groups of 3+ digits joined by dots, so an amount ('1234.56') is not one; a short last group goes with the rest.
+const EXTRA_DOTTED_BANK = { ...BANK_SPEC, value: /(?<![0-9A-Za-z])\d{3,}(?:\.\d{3,})+(?:\.\d+)*(?![0-9])/y };
+const EXTRA_SPECS = [...LABELLED.filter((spec) => spec.name !== 'dob'), EXTRA_DOB, EXTRA_DOTTED_BANK];
+// 'Name/DOB: Jane Doe/12/03/1980': a name, and only a name, may stand between this label and the date.
+const NAME_DOB_LABEL = /(?<![A-Za-z])name[ \t]*(?:\/|&|and)[ \t]*(?:dob|d\.o\.b\.?|date[ \t]+of[ \t]+birth)(?![a-z])/gi;
+const NAME_DOB_DATE = new RegExp(EXTRA_DOB.value.source, 'gi');
+const NAME_DOB_GAP = 80;
+
+/** valueAfter with the wider fillers. Reads a '*' run as emphasis or as a mask; a mask ends the search. */
+function extraValueAfter(s, p, window, spec) {
+  let k = p;
+  let starred = false; // the last thing before the value is an opening '*'
+  while (k <= p + window && k < s.length) {
+    if (s[k] === '*') {
+      let n = 1;
+      while (n < 4 && s[k + n] === '*') n += 1;
+      // Emphasis touches what it wraps on one side: '**Account:** 12', '**12**'. '***-**-6789', '*** ** 6789' and any
+      // run of 4+ are masks, and the digits after them are a last 4.
+      const touches = (c) => c !== undefined && !/[\s*-]/.test(c);
+      if (n > 3 || (!touches(s[k - 1]) && !touches(s[k + n]))) return null;
+      k += n;
+      starred = true;
+      continue;
+    }
+    const at = s.slice(k, k + 32);
+    const word = /^_?(?:no\.?|numbers?|num\.?)(?![a-z0-9-])/i.exec(at) ?? EXTRA_ON_FILE.exec(at);
+    if (word) { k += word[0].length; starred = false; continue; } // before the value: 'MRN No 123' read 'No' as the id
+    spec.value.lastIndex = k;
+    const m = spec.value.exec(s);
+    if (m) {
+      if (/^x{3}/i.test(m[0])) return null; // already a mask ('XXX-XX-6789')
+      const end = k + m[0].length;
+      // '*1234 12/03/2026': four digits or fewer behind an unclosed star are a masked number's last 4
+      if (starred && /^\d{1,4}(?!\d)/.test(m[0]) && s[end] !== '*') return null;
+      return { start: k, end, text: m[0] };
+    }
+    const f = EXTRA_FILLER.exec(at);
+    if (f) k += f[0].length;
+    else if (spec.slash && s[k] === '/') k += 1;
+    else return null;
+    starred = false;
+  }
+  return null;
+}
+
+/** `findings` plus the extra candidates, each only where nothing is claimed yet. Never changes or drops a finding. */
+function addExtra(src, findings, extra) {
+  const claimed = createClaims();
+  for (const f of findings) claimed.add(f.start, f.end);
+  const add = [];
+  const take = (c, start, end) => {
+    if (end <= start || claimed.overlaps(start, end)) return;
+    claimed.add(start, end);
+    add.push({ kind: c.kind, start, end, length: end - start, mask: c.mask });
+  };
+  for (const c of extra) {
+    if (!claimed.overlaps(c.start, c.end)) { take(c, c.start, c.end); continue; }
+    if (!c.rest) continue;
+    // a dotted account number of which a rule claimed one group: its other groups
+    for (const g of src.slice(c.start, c.end).matchAll(/\p{Nd}+/gu)) take(c, c.start + g.index, c.start + g.index + g[0].length);
+  }
+  return add.length ? [...findings, ...add].sort((x, y) => x.start - y.start) : findings;
+}
+
 function trimRange(s, a, b) {
   while (a < b && /\s/.test(s[a])) a++;
   while (b > a && /\s/.test(s[b - 1])) b--;
@@ -350,6 +429,12 @@ function trimRange(s, a, b) {
  */
 export function detectPii(text, opts = {}) {
   const src = String(text ?? '');
+  const { findings, extra } = scan(src, opts);
+  return addExtra(src, findings, extra);
+}
+
+/** The rules' findings, and the fail-open pass's candidates (3h) not yet checked against them. */
+function scan(src, opts = {}) {
   const window = Number.isFinite(opts.labelWindow) ? opts.labelWindow : DEFAULT_LABEL_WINDOW;
   const { s, from, to } = foldText(src);
   const claimed = createClaims();
@@ -621,13 +706,32 @@ export function detectPii(text, opts = {}) {
     }
   }
 
-  return out
-    .sort((x, y) => x.a - y.a)
-    .map(({ kind, a, b }) => {
-      const start = from[a];
-      const end = to[b - 1];
-      return { kind, start, end, length: end - start, mask: maskFor(kind, s.slice(a, b)) };
-    });
+  const asOriginal = ({ kind, a, b }) => {
+    const start = from[a];
+    const end = to[b - 1];
+    return { kind, start, end, length: end - start, mask: maskFor(kind, s.slice(a, b)) };
+  };
+
+  // 3h. The fail-open pass: candidates only, in priority order; addExtra keeps those nothing else claimed.
+  const extra = [];
+  for (const spec of EXTRA_SPECS) {
+    for (const lm of s.matchAll(spec.label)) {
+      const v = extraValueAfter(s, lm.index + lm[0].length, window, spec);
+      const r = v && acceptValue(spec, v);
+      if (!r) continue;
+      const [a, b] = trimRange(s, v.start, r.end);
+      if (b > a) extra.push({ ...asOriginal({ kind: r.kind, a, b }), rest: spec === EXTRA_DOTTED_BANK });
+    }
+  }
+  for (const lm of s.matchAll(NAME_DOB_LABEL)) {
+    const p = lm.index + lm[0].length;
+    const gap = /^[A-Za-z.,'*:=\t |\/-]*/.exec(s.slice(p, p + NAME_DOB_GAP))[0];
+    NAME_DOB_DATE.lastIndex = p; // the date may start with a month name, which reads as part of the gap
+    const d = NAME_DOB_DATE.exec(s.slice(0, p + gap.length + 32));
+    if (d && d.index <= p + gap.length) extra.push(asOriginal({ kind: 'dob', a: d.index, b: d.index + d[0].length }));
+  }
+
+  return { findings: out.sort((x, y) => x.a - y.a).map(asOriginal), extra };
 }
 
 export function maskFor(kind, foldedValue) {
@@ -647,7 +751,8 @@ export function emptyCounts() {
  */
 export function maskText(text, opts) {
   const src = String(text ?? '');
-  let findings = detectPii(src, opts);
+  const scanned = scan(src, opts);
+  let findings = scanned.findings;
   // #3743 / #3744 (Paul 2026-12-12): the SSN dash-chain sweep (pii-ssn-sweep.js, the same code as Intake's
   // ssnSweepEdits; Intake's parity test checks the two give identical edits).
   // Round 0 reads the SOURCE (a finding may have swallowed the joiner: 'SSN 123-45-6789 - 2025-13-31' is claimed with
@@ -681,6 +786,19 @@ export function maskText(text, opts) {
     }
     if (add.length) findings = [...findings, ...add].sort((x, y) => x.start - y.start);
   }
+  let out;
+  ({ findings, out } = sweepOutput(src, findings, asFinding, kindOf));
+  // #3998: the fail-open pass goes last, over what is still clear, so it cannot change what the steps above mask; its own
+  // SSN masks can anchor a dash chain ('**SSN:** 123456789-987654321'), so the output is swept again.
+  const withExtra = addExtra(src, findings, scanned.extra);
+  if (withExtra !== findings) ({ findings, out } = sweepOutput(src, withExtra, asFinding, kindOf));
+  const counts = emptyCounts();
+  for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
+  return { text: out, findings, counts };
+}
+
+/** Rounds of the SSN sweep over the masked output, until nothing changes (bounded). Returns {findings, out}. */
+function sweepOutput(src, findings, asFinding, kindOf) {
   let out = applyFindings(src, findings);
   for (let round = 0; round < 4; round++) {
     const map = outMap(findings);
@@ -714,9 +832,7 @@ export function maskText(text, opts) {
     findings = [...findings.filter((_, k) => !absorbed.has(k)), ...add].sort((x, y) => x.start - y.start);
     out = applyFindings(src, findings);
   }
-  const counts = emptyCounts();
-  for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
-  return { text: out, findings, counts };
+  return { findings, out };
 }
 
 /** Mask every digit of src[a, b) left clear next to a finding (kept as one finding with its other characters). */
