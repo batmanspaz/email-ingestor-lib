@@ -381,7 +381,7 @@ function extraValueAfter(s, p, window, spec) {
     spec.value.lastIndex = k;
     const m = spec.value.exec(s);
     if (m) {
-      if (/^x{3}/i.test(m[0])) return null; // already a mask ('XXX-XX-6789')
+      if (/^x{3}|x{3}-x{2}-|x{4}-x{4}-/i.test(m[0])) return null; // already a mask ('XXX-XX-6789', 'PIN-XXXX-XXXX-XXXX-1111')
       const end = k + m[0].length;
       // '*1234 12/03/2026': four digits or fewer behind an unclosed star are a masked number's last 4
       if (starred && /^\d{1,4}(?!\d)/.test(m[0]) && s[end] !== '*') return null;
@@ -734,6 +734,7 @@ function scan(src, opts = {}) {
   for (const lm of s.matchAll(NAME_DOB_LABEL)) {
     const p = lm.index + lm[0].length;
     const gap = /^[A-Za-z.,'*:=\t |\/-]*/.exec(s.slice(p, p + NAME_DOB_GAP))[0];
+    if (/x{3}/i.test(gap)) continue; // a mask, not a name: '... XXXX-XXXX-XXXX-1111'
     NAME_DOB_DATE.lastIndex = p; // the date may start with a month name, which reads as part of the gap
     const d = NAME_DOB_DATE.exec(s.slice(0, p + gap.length + 32));
     if (d && d.index <= p + gap.length) extra.push(asOriginal({ kind: 'dob', a: d.index, b: d.index + d[0].length }));
@@ -895,6 +896,23 @@ function outMap(findings) {
   return { outStart, outEnd, at, toSrc };
 }
 
+/** `first` as is, plus `second` wherever `first` leaves it clear: whole, or (where they overlap) its uncovered digits as X. */
+function unionFindings(src, first, second) {
+  const add = [];
+  for (const f of second) {
+    const over = first.filter((g) => g.start < f.end && g.end > f.start);
+    if (!over.length) { add.push(f); continue; }
+    const asFinding = (kind, start, end, mask) => ({ kind, start, end, length: end - start, mask });
+    let at = f.start;
+    for (const g of over) {
+      if (g.start > at) xClear(src, at, g.start, f.kind, add, asFinding);
+      at = Math.max(at, g.end);
+    }
+    if (at < f.end) xClear(src, at, f.end, f.kind, add, asFinding);
+  }
+  return [...first, ...add].sort((x, y) => x.start - y.start);
+}
+
 /**
  * Make a file or archive-member NAME safe to show/store: every PII pattern maskText would mask is masked; path
  * separators, '..' and control characters are neutralised; the extension is kept. Pure.
@@ -904,9 +922,19 @@ export function sanitizeFilename(name) {
   // Underscores, slashes and hyphens between fields hide values from the label window, and a label can be glued to
   // its value ('acct000123456789'): look at a spaced-out copy. If anything is found there, the masked spaced copy
   // is the result (its separators are spaces now, which is fine for a name).
-  const spaced = n.replace(/[_\/\\]/g, ' ').replace(/(?<![A-Za-z])(ssn|itin|tin|acct|account|dob|routing|rtn|dl|passport|member|mrn)(?=\d)/gi, '$1 ').replace(/(?<=\d)-(?=\d{4}-\d{2,3}-)/g, ' ');
-  const viaSpaced = maskText(spaced);
-  n = viaSpaced.findings.length ? viaSpaced.text : maskText(n).text;
+  // Spacing also hides values ('12/03/1980' becomes '12 03 1980'), so what the name as written shows is masked in that copy
+  // too (#3998 r1). Both views read the unmasked name: masking one first takes digits away from the other's match.
+  const inserts = []; // offsets in n before which the spaced copy has one extra space
+  const spaced = n.replace(/[_\/\\]/g, ' ')
+    .replace(/(?<![A-Za-z])(ssn|itin|tin|acct|account|dob|routing|rtn|dl|passport|member|mrn)(?=\d)/gi, (label, _g, at) => { inserts.push(at + label.length); return `${label} `; })
+    .replace(/(?<=\d)-(?=\d{4}-\d{2,3}-)/g, ' ');
+  const viaSpaced = maskText(spaced).findings;
+  const asWritten = maskText(n);
+  if (viaSpaced.length) {
+    const toSpaced = (i) => i + inserts.filter((p) => p <= i).length;
+    const moved = asWritten.findings.map((f) => ({ ...f, start: toSpaced(f.start), end: toSpaced(f.end - 1) + 1 }));
+    n = applyFindings(spaced, unionFindings(spaced, viaSpaced, moved));
+  } else n = asWritten.text;
   n = n.replace(/[\u0000-\u001f\u007f\/\\]/g, '_').replace(/\.{2,}/g, '.');
   if (/^[._\s]*$/.test(n)) return '_';
   return n.length > 200 ? n.slice(0, 200 - (n.match(/\.[A-Za-z0-9]{1,8}$/)?.[0].length ?? 0)) + (n.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] ?? '') : n;
