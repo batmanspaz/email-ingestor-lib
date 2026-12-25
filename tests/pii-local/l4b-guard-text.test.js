@@ -266,6 +266,15 @@ describe('L4b.2 extractFromRedactedText: Haiku text only, verifier first', () =>
     expect(r).toEqual({ ok: false, failureReason: 'api_error', detail: 'unparseable_response' });
     expect(t.record).toHaveBeenCalledTimes(1);
   });
+  it('#4126: a thinking block before the text does not hide the answer', async () => {
+    mockCreate.mockResolvedValue({
+      content: [{ type: 'thinking', thinking: 'hm', signature: 's' }, { type: 'text', text: '{"document_type":"receipt","vendor":"Example Hardware"}' }],
+      usage: { input_tokens: 40, output_tokens: 9 }, stop_reason: 'end_turn',
+    });
+    const { extractFromRedactedText } = await ocr();
+    const r = await extractFromRedactedText({ text: CLEAN, docClass: 'receipt' }, { costTracker: tracker(), log: quiet });
+    expect(r).toMatchObject({ ok: true, parsed: { document_type: 'receipt', vendor: 'Example Hardware' } });
+  });
   it('cost cap -> failure cost_cap (schema-valid), no SDK call', async () => {
     const { extractFromRedactedText } = await ocr();
     const r = await extractFromRedactedText({ text: CLEAN, docClass: 'invoice' }, { costTracker: tracker(true), log: quiet });

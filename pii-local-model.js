@@ -216,7 +216,9 @@ const ancestors = (p) => { const out = []; for (let d = path.dirname(p); d !== '
  *    file is denied quietly (the server runs without it).
  *  - iokit-open: AGXDeviceUserClient + IOSurfaceRootUserClient; shm read: apple.shm.notification_center; six mach
  *    services (SANDBOX_MACH_ALLOW). No LaunchServices / coreservicesd / nsurlsessiond / configd / mDNSResponder.
- * Residual local channels (not off-box): the loopback listener by design, and os_log via com.apple.logd (needed).
+ * Residual local channels (not off-box), three: (1) the loopback listener, by design; (2) os_log via com.apple.logd
+ * (needed); (3) the Metal shader cache write: a compromised server could leave document text in that per-user directory,
+ * where it outlives the process (needed for shader caching; readable only by a process that can already read $HOME, #3563).
  * Proven on pc-server 2026-12-03 (plan §11.18): real server + Qwen3-4B healthy, completion served, 0 children,
  * 0 denials; exec of open / launchctl / osascript / curl / sh refused; master.env, ~/.ssh, ~/developer, Keychains
  * unreadable. Not proven directly: job-creation / appleevent-send if reached (exec and their lookups are refused first).
@@ -302,6 +304,11 @@ const DENY_LINE = /^(?:(\d+) duplicate reports? for )?Sandbox: .+\((\d+)\) deny\
 export const NET_CHECK_SETTLE_MS = 2000;
 /** The scan starts this long before the earliest spawn (log timestamps are whole seconds in --start). */
 const NET_SCAN_LEAD_MS = 1000;
+/** A window that began within this long is scanned with one read: the log keeps Sandbox entries for about a day on pc-server
+ * (measured 2026-12-24: present at 24 h, gone at 36 h). An older one must be shown to be still covered (#3563). */
+const NET_RETENTION_ASSUMED_MS = 60 * 60 * 1000;
+/** How far before the window the retention probe looks for a retained entry (pc-server: 100+ Sandbox entries per 10 min). */
+const NET_RETENTION_PROBE_MS = 10 * 60 * 1000;
 /** Default cap on unscanned window records per manager; an overflow drops the oldest and is degraded for good. */
 export const MAX_WINDOW_RECORDS = 64;
 const pad = (n) => String(n).padStart(2, '0');
@@ -319,6 +326,21 @@ function defaultLogShow(argv) {
     });
   });
 }
+/** log(1)'s '2026-12-02 23:34:26.679214-0800' -> ms, or NaN. */
+function logStampMs(v) {
+  const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(\.\d{1,3})?\d*([+-]\d\d)(\d\d)$/.exec(String(v ?? ''));
+  return m ? Date.parse(`${m[1]}T${m[2]}${m[3] ?? ''}${m[4]}:${m[5]}`) : NaN;
+}
+/**
+ * Does the unified log still reach back to `from`? True only when it returns a Sandbox entry stamped at or before it. The
+ * stamp is checked because log(1) can answer a range older than its store with today's entries. Any doubt -> false.
+ */
+async function logCovers(from, logShow) {
+  const argv = ['show', '--style', 'ndjson', '--start', logTime(new Date(from - NET_RETENTION_PROBE_MS)), '--end', logTime(new Date(from)), '--predicate', 'sender == "Sandbox"'];
+  try {
+    return (await logShow(argv)).split('\n').some((l) => l.trim() && logStampMs(JSON.parse(l).timestamp) <= from);
+  } catch { return false; }
+}
 const isMs = (v) => typeof v === 'number' && Number.isFinite(v);
 const validRecord = (r) => r && typeof r === 'object' && Number.isInteger(r.pid) && r.pid > 0 && isMs(r.spawnedAt)
   && (r.exitedAt === null || (isMs(r.exitedAt) && r.exitedAt >= r.spawnedAt));
@@ -327,7 +349,8 @@ const validRecord = (r) => r && typeof r === 'object' && Number.isInteger(r.pid)
  * Stateless network-attempt check over ONE window, given explicitly as records {pid, spawnedAt, exitedAt} (ms).
  * Refuses (net_check_unavailable, log not read) unless every record has exited: a live server can still try. Waits
  * settleMs counted from the last exit, then reads the unified log from min(spawnedAt) - 1 s up to now, scoped to the
- * records' pids. -> {ok:true, count} | {ok:false, reason:'net_check_unavailable', count:null}. Never returns log text.
+ * records' pids. A clean result for a window older than NET_RETENTION_ASSUMED_MS also needs the log to still reach back to
+ * it (#3563): a purged deny must not read as 'no attempts'. -> {ok:true, count} | {ok:false, reason:'net_check_unavailable', count:null}. Never returns log text.
  */
 export async function checkSandboxViolations({ records, settleMs = NET_CHECK_SETTLE_MS, logShow = defaultLogShow } = {}) {
   if (!Array.isArray(records) || !records.every(validRecord)) return { ...NET_UNAVAILABLE };
@@ -358,7 +381,10 @@ export async function checkSandboxViolations({ records, settleMs = NET_CHECK_SET
     if (m && want.has(Number(m[2]))) count += Math.max(1, Number(m[1]) || 1);
   }
   // without log(1)'s {"count":N,"finished":1} trailer the scan did not complete: cannot say "no attempts"
-  return finished ? { ok: true, count } : { ...NET_UNAVAILABLE };
+  if (!finished) return { ...NET_UNAVAILABLE };
+  // probed AFTER the scan: a log that still covers the window now covered it during the scan too
+  if (count === 0 && Date.now() - from > NET_RETENTION_ASSUMED_MS && !(await logCovers(from, logShow))) return { ...NET_UNAVAILABLE };
+  return { ok: true, count };
 }
 
 /**

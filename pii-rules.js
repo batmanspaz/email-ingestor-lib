@@ -623,10 +623,18 @@ function scan(src, opts = {}) {
   }
   // ... and 3 2 4 joined by single spaces, standing alone (not inside an amount or a longer number).
   // Only with an SSN / tax context word on the same line: spaced 3-2-4 is also a quantity, a store number, a split phone.
+  // The line and its context word are looked up once per LINE, not once per match: many groups on one long line rescanned
+  // that line for each of them (quadratic, #3740). Matches come in order, so only the current line is remembered.
+  let lineEnd = -1;
+  let lineHasContext = false;
   for (const m of s.matchAll(/(?<![\d,$\/])(?<!\d\.)\d{3} \d{2} \d{4}(?![\d,\/]|\.\d)/g)) {
-    const ls = s.lastIndexOf('\n', m.index) + 1;
-    const le = s.indexOf('\n', m.index) < 0 ? s.length : s.indexOf('\n', m.index);
-    if (!/(?<![A-Za-z])(?:ssn|ss#|social|security|taxpayer|tin|itin|w-?2|1040|1099|employee)(?![a-z])/i.test(s.slice(ls, le))) continue;
+    if (m.index > lineEnd) { // no match holds a line break, so it lies on the remembered line or on a later one
+      const ls = s.lastIndexOf('\n', m.index) + 1;
+      const nl = s.indexOf('\n', m.index);
+      lineEnd = nl < 0 ? s.length : nl;
+      lineHasContext = /(?<![A-Za-z])(?:ssn|ss#|social|security|taxpayer|tin|itin|w-?2|1040|1099|employee)(?![a-z])/i.test(s.slice(ls, lineEnd));
+    }
+    if (!lineHasContext) continue;
     const d = m[0].replace(/\D/g, '');
     claim(isItin(d) ? 'itin' : 'ssn', m.index, m.index + m[0].length);
   }

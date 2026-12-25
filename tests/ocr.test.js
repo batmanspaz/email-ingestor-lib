@@ -334,6 +334,54 @@ describe('ocr (shared email-ingestor-lib)', () => {
     expect(result.parsed).toBeNull();
   });
 
+  // ── Reply text is read by block type, not by position (#4126) ─────────────
+  // A model that thinks first (Haiku 5.5) puts a thinking block at content[0]. Reading content[0].text then gave '',
+  // and the document came back as a SUCCESS with no text at all.
+  describe.each([
+    ['ocrImagePdf', () => ocrImagePdf(Buffer.from('fake-pdf'), 'doc.pdf')],
+    ['ocrImage', () => ocrImage(Buffer.from('fake-img'), 'doc.jpg', '.jpg')],
+  ])('%s reads reply text by block type (#4126)', (_name, call) => {
+    const json = JSON.stringify(RECEIPT_RESPONSE);
+    const usage = { input_tokens: 2000, output_tokens: 300 };
+    const thinking = { type: 'thinking', thinking: 'Looks like a receipt.', signature: 'sig' };
+
+    it('returns the text when a thinking block comes first', async () => {
+      mockCreate.mockResolvedValue({ content: [thinking, { type: 'text', text: json }], usage });
+      const r = await call();
+      expect(r.ok).toBe(true);
+      expect(r.rawText).toBe(RECEIPT_RESPONSE.raw_text);
+      expect(r.parsed.document_type).toBe('receipt');
+    });
+
+    it('joins several text blocks, thinking text never included', async () => {
+      mockCreate.mockResolvedValue({
+        content: [{ type: 'text', text: json.slice(0, 40) }, thinking, { type: 'text', text: json.slice(40) }], usage,
+      });
+      const r = await call();
+      expect(r.ok).toBe(true);
+      expect(r.parsed).toMatchObject({ vendor: 'Costco Wholesale', amount: 142.33 });
+      expect(JSON.stringify(r)).not.toContain('Looks like a receipt');
+    });
+
+    it.each([
+      ['only a thinking block', [thinking]],
+      ['no blocks', []],
+      ['no content field', undefined],
+      ['a blank text block', [{ type: 'text', text: ' \n' }]],
+    ])('%s is a visible failure, not an empty success', async (_n, content) => {
+      mockCreate.mockResolvedValue({ content, usage, stop_reason: 'max_tokens' });
+      expect(await call()).toEqual({ ok: false, failureReason: 'api_error', detail: 'empty_response' });
+    });
+
+    it('still records the cost of a reply with no text', async () => {
+      mockCreate.mockResolvedValue({ content: [thinking], usage });
+      const costTracker = makeCostTracker();
+      if (_name === 'ocrImagePdf') await ocrImagePdf(Buffer.from('x'), 'doc.pdf', { costTracker });
+      else await ocrImage(Buffer.from('x'), 'doc.jpg', '.jpg', { costTracker });
+      expect(costTracker.record).toHaveBeenCalledOnce();
+    });
+  });
+
   // ── Truncation recovery ──────────────────────────────────────────────────
   // Real production bug (2026-07-05): a dense multi-page expense report hit
   // max_tokens mid-generation, cutting the response off inside the raw_text
