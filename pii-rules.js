@@ -358,6 +358,16 @@ const EXTRA_SPECS = [...LABELLED.filter((spec) => spec.name !== 'dob'), EXTRA_DO
 const NAME_DOB_LABEL = /(?<![A-Za-z])name[ \t]*(?:\/|&|and)[ \t]*(?:dob|d\.o\.b\.?|date[ \t]+of[ \t]+birth)(?![a-z])/gi;
 const NAME_DOB_DATE = new RegExp(EXTRA_DOB.value.source, 'gi');
 const NAME_DOB_GAP = 80;
+// An SSN or card, raw or masked, after the name: its last 4 must not read as the year of the date ('...-1111.12/03/1980').
+const NAME_DOB_NUMBER = /^[A-Za-z.,'*:=\t |\/-]*?(?<![\dx])(?:[\dx]{3}[ \t]{0,3}[ \t-][ \t]{0,3}[\dx]{2}[ \t]{0,3}[ \t-][ \t]{0,3}|\d{5}|(?:[\dx]{4}[ -]?){3})\d{4}(?!\d)/i;
+const YEAR_FIRST = /^(?:19|20)\d\d[\/.-](?:0?[1-9]|1[0-2])[\/.-](?:0?[1-9]|[12]\d|3[01])$/;
+
+/** Is this value nothing but masks, or does it hold a mask and at most 4 clear digits? Anything else is still private (#3998 r2). */
+function isMasked(v, next) {
+  if (!/x{3}/i.test(v)) return false;
+  const beside = v.replace(/(?:x{3}-x{2}-|x{4}-x{4}-x{4}-|x{4,5})\d{4}(?!\d)/gi, '');
+  return !/\d/.test(beside) || (v.replace(/\D/g, '').length <= 4 && !/^ ?\d/.test(next)); // 'XXXX-345 67 8126' goes on
+}
 
 /** valueAfter with the wider fillers. Reads a '*' run as emphasis or as a mask; a mask ends the search. */
 function extraValueAfter(s, p, window, spec) {
@@ -381,10 +391,15 @@ function extraValueAfter(s, p, window, spec) {
     spec.value.lastIndex = k;
     const m = spec.value.exec(s);
     if (m) {
-      if (/^x{3}|x{3}-x{2}-|x{4}-x{4}-/i.test(m[0])) return null; // already a mask ('XXX-XX-6789', 'PIN-XXXX-XXXX-XXXX-1111')
+      if (isMasked(m[0], s.slice(k + m[0].length, k + m[0].length + 2))) return null;
       const end = k + m[0].length;
-      // '*1234 12/03/2026': four digits or fewer behind an unclosed star are a masked number's last 4
-      if (starred && /^\d{1,4}(?!\d)/.test(m[0]) && s[end] !== '*') return null;
+      // '*1234 12/03/2026': four digits or fewer behind an unclosed star are a masked number's last 4, unless more of the
+      // number follows ('*1234 5678 9012')
+      const last4 = starred && s[end] !== '*' && /^\d{1,4}(?!\d)[ \t]*/.exec(m[0]);
+      if (last4) {
+        const after = s.slice(k + last4[0].length, k + last4[0].length + 24);
+        if (m[0].replace(/\D/g, '').length <= 8 || /^(?:\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2}|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}(?!\d))/.test(after)) return null;
+      }
       return { start: k, end, text: m[0] };
     }
     const f = EXTRA_FILLER.exec(at);
@@ -409,7 +424,7 @@ function addExtra(src, findings, extra) {
   for (const c of extra) {
     if (!claimed.overlaps(c.start, c.end)) { take(c, c.start, c.end); continue; }
     if (!c.rest) continue;
-    // a dotted account number of which a rule claimed one group: its other groups
+    // one unbroken value of which a rule claimed a part ('1234567.890123', 'A7316-987-65-4321'): the digits of the other parts
     for (const g of src.slice(c.start, c.end).matchAll(/\p{Nd}+/gu)) take(c, c.start + g.index, c.start + g.index + g[0].length);
   }
   return add.length ? [...findings, ...add].sort((x, y) => x.start - y.start) : findings;
@@ -724,20 +739,38 @@ function scan(src, opts = {}) {
   const extra = [];
   for (const spec of EXTRA_SPECS) {
     for (const lm of s.matchAll(spec.label)) {
-      const v = extraValueAfter(s, lm.index + lm[0].length, window, spec);
+      const p = lm.index + lm[0].length;
+      const v = extraValueAfter(s, p, window, spec);
+      // the same value the rules above already read behind this label: they decided
+      if (v && LABELLED.includes(spec) && valueAfter(s, p, window, spec.value)?.start === v.start) continue;
       const r = v && acceptValue(spec, v);
       if (!r) continue;
       const [a, b] = trimRange(s, v.start, r.end);
-      if (b > a) extra.push({ ...asOriginal({ kind: r.kind, a, b }), rest: spec === EXTRA_DOTTED_BANK });
+      // not for DIGIT_TOKEN: it joins groups over spaces, so the rest may be another number (an EIN beside a card)
+      if (b > a) extra.push({ ...asOriginal({ kind: r.kind, a, b }), rest: spec.value !== DIGIT_TOKEN });
     }
   }
   for (const lm of s.matchAll(NAME_DOB_LABEL)) {
     const p = lm.index + lm[0].length;
-    const gap = /^[A-Za-z.,'*:=\t |\/-]*/.exec(s.slice(p, p + NAME_DOB_GAP))[0];
-    if (/x{3}/i.test(gap)) continue; // a mask, not a name: '... XXXX-XXXX-XXXX-1111'
-    NAME_DOB_DATE.lastIndex = p; // the date may start with a month name, which reads as part of the gap
-    const d = NAME_DOB_DATE.exec(s.slice(0, p + gap.length + 32));
-    if (d && d.index <= p + gap.length) extra.push(asOriginal({ kind: 'dob', a: d.index, b: d.index + d[0].length }));
+    const dateAfter = (from) => {
+      const gap = /^[A-Za-z.,'*:=\t |\/-]*/.exec(s.slice(from, from + NAME_DOB_GAP))[0];
+      NAME_DOB_DATE.lastIndex = from; // the date may start with a month name, which reads as part of the gap
+      const d = NAME_DOB_DATE.exec(s.slice(0, from + gap.length + 32));
+      return d && d.index <= from + gap.length ? d : null;
+    };
+    let d = null;
+    let serial = null; // a last 4 read as a year: taken only when no real date follows
+    for (let n = 0, from = p; n < 4; n++) { // past up to three numbers
+      d = dateAfter(from);
+      if (d && !(/^\d{4}[\/.-]/.test(d[0]) && !YEAR_FIRST.test(d[0]))) break;
+      const number = NAME_DOB_NUMBER.exec(s.slice(from, from + NAME_DOB_GAP));
+      if (!number) break;
+      from += number[0].length;
+      serial ??= d;
+      d = null;
+    }
+    d ??= serial;
+    if (d) extra.push({ ...asOriginal({ kind: 'dob', a: d.index, b: d.index + d[0].length }), rest: true });
   }
 
   return { findings: out.sort((x, y) => x.a - y.a).map(asOriginal), extra };
@@ -799,11 +832,37 @@ export function maskText(text, opts) {
   ({ findings, out } = sweepOutput(src, findings, asFinding, kindOf));
   // #3998: the fail-open pass goes last, over what is still clear, so it cannot change what the steps above mask; its own
   // SSN masks can anchor a dash chain ('**SSN:** 123456789-987654321'), so the output is swept again.
-  const withExtra = addExtra(src, findings, scanned.extra);
-  if (withExtra !== findings) ({ findings, out } = sweepOutput(src, withExtra, asFinding, kindOf));
+  // Then the masked output is read again, as a second call would, until nothing is added (bounded): a mask can uncover the
+  // next value ('Passport=021000021-4111 1111 1111 1111'). The older rules join in only once this pass has added a mask, so a
+  // text it does not touch keeps exactly the output main gives.
+  let cands = scanned.extra;
+  let added = false;
+  for (let round = 0; round < 5; round++) {
+    const next = addExtra(src, findings, cands);
+    if (next !== findings) { added = true; ({ findings, out } = sweepOutput(src, next, asFinding, kindOf)); } else if (round) break;
+    const again = scan(out, opts);
+    cands = toSource(out, findings, added ? [...again.findings, ...again.extra] : again.extra);
+  }
   const counts = emptyCounts();
   for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
   return { text: out, findings, counts };
+}
+
+/** Candidates found in the masked output, on source offsets: only what lies outside every mask, so digits still clear. */
+function toSource(out, findings, cands) {
+  const map = outMap(findings);
+  const back = [];
+  const push = (c, start, end) => {
+    const [a, b] = [map.at(start), map.at(end - 1)];
+    if (!a.inside && !b.inside && a.i === b.i) back.push({ ...c, start: map.toSrc(start), end: map.toSrc(end - 1) + 1 });
+  };
+  for (const c of cands) {
+    if (!c.rest) { push(c, c.start, c.end); continue; }
+    const [a, b] = [map.at(c.start), map.at(c.end - 1)];
+    if (!a.inside && !b.inside && a.i === b.i) push(c, c.start, c.end);
+    else for (const g of out.slice(c.start, c.end).matchAll(/\p{Nd}+/gu)) push(c, c.start + g.index, c.start + g.index + g[0].length);
+  }
+  return back;
 }
 
 /** Rounds of the SSN sweep over the masked output, until nothing changes (bounded). Returns {findings, out}. */

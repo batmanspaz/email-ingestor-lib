@@ -140,15 +140,18 @@ describe('#3998 never unmasks what main masked', () => {
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
       distinct.add(t);
       if (lost(t) || unmasks(t)) bad.push(['unmask', t]);
-      // KNOWN LIMIT on main, not from this pass (pinned below): a card dash-glued to a date is found only once the date is gone
-      if (/(?:1980|\d{8}|-03)[^\S\n]*-[^\S\n]*4111/.test(t)) continue;
       const again = (f) => clearDigits(f(f(t).text).text) !== clearDigits(f(t).text);
       if (again(maskText) && !again(baseMask)) bad.push(['idempotence', t]);
     }
     expect(distinct.size).toBeGreaterThan(19_000);
     expect(bad.length, JSON.stringify(bad.slice(0, 6))).toBe(0);
   }, 180_000);
-  it('known limit, same as main: a card dash-glued to a date needs a second call (the verifier holds the first)', () => {
+  it('a card dash-glued to a value only this pass masks is masked on the first call', () => {
+    const want = 'Passport=[REDACTED-PASSPORT]-XXXX-XXXX-XXXX-1111';
+    expect(maskText('Passport=021000021-4111 1111 1111 1111').text).toBe(want);
+    expect(maskText(want).text).toBe(want);
+  });
+  it('known limit, same as main: after a plain label that card needs a second call (the verifier holds the first)', () => {
     const t = 'DOB: 12/03/1980-4111 1111 1111 1111';
     expect(maskText(t).text).toBe(baseMask(t).text);
     expect(verifyRedactedText(maskText(t).text).ok).toBe(false);
@@ -232,7 +235,10 @@ describe('#3998 r2 values next to, or partly under, an existing mask', () => {
     ['Member ID="XXX-XX-84726193"', 'Member ID="[REDACTED-MEDICAL-ID]"'],
     ['**Passport:** XXX472619', '**Passport:** [REDACTED-PASSPORT]'],
     ['**Account:** *1234 5678 9012', '**Account:** *[REDACTED-BANK]'],
-    ['Member ID=A7319-987-65-4321', 'Member ID=A[REDACTED-MEDICAL-ID]-XXX-XX-4321'], // the part no other rule claimed
+    ['Name/DOB: 567348912 Acct-6011000990139424-12/03/1980', 'Name/DOB: 567348912 Acct-XXXX-XXXX-XXXX-9424-[REDACTED-DOB]'],
+    ['TIN="7418529630 4111 1111 1111 1111', 'TIN="XXX-XX-9630 XXXX-XXXX-XXXX-1111'],
+    ['Name/DOB: XXXX XXXX 19640715', 'Name/DOB: XXXX XXXX [REDACTED-DOB]'],
+    ['Member ID=A7316-987-65-4321', 'Member ID=A[REDACTED-MEDICAL-ID]-XXX-XX-4321'], // the part no other rule claimed
   ])('masked: %j', (input, want) => {
     const once = maskText(input).text;
     expect(once).toBe(want);
