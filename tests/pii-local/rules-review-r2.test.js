@@ -177,5 +177,5 @@ describe('r3 final (Fable): stacked header lines stay linear', () => {
   it('100 header lines over 100 rows, repeated: 73KB -> 292KB grows linearly', () => {
     const block = 'SSN   DOB\n'.repeat(100) + '987-65-4321   01/02/1980\n'.repeat(100) + '\n';
     expect(growth4x(maskText, (n) => block.repeat(Math.ceil(n / block.length)), 73_000)).toBeLessThan(LINEAR_4X_MAX);
-  });
+  }, 60_000); // the assertion is the growth; the default 5 s limit was a wall-clock budget (main used 4.2 s of it on CI)
 });
