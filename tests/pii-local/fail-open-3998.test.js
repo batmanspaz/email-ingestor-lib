@@ -4,8 +4,8 @@
 // lib#148 changed the existing rules in place and uncovered digits base masked; the differential below pins that this
 // change cannot. SYNTHETIC values only.
 import { describe, it, expect } from 'vitest';
-import { detectPii, maskText } from '../../pii-rules.js';
-import { detectPii as baseDetect, maskText as baseMask } from './support/pii-rules-main-72c558e.mjs';
+import { detectPii, maskText, sanitizeFilename } from '../../pii-rules.js';
+import { detectPii as baseDetect, maskText as baseMask, sanitizeFilename as baseName } from './support/pii-rules-main-72c558e.mjs';
 import { verifyRedactedText, verifyLocal } from '../../pii-local-verify.js';
 import { generateCorpus } from './support/synthetic-docs.mjs';
 import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
@@ -64,6 +64,16 @@ const SAME = [
   'https://example.com/account/12345678', 'Version 1234.5678',
 ];
 
+/** mulberry32: a full-period 32-bit generator. The LCG used before lost precision past 2^53 and cycled (1,101 distinct inputs). */
+function rng(seed) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 const clearDigits = (s) => (s.match(/\d/g) ?? []).length;
 /** Characters base masked (detectPii ranges) that head leaves clear. */
 function lost(text) {
@@ -115,8 +125,8 @@ describe('#3998 never unmasks what main masked', () => {
     expect(bad).toBe(0);
   }, 120_000);
   it('seeded fuzz: 20,000 mixes of labels, new fillers and values; masking is idempotent where main is', () => {
-    let seed = 3998;
-    const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const r = rng(3998);
+    const distinct = new Set();
     const pick = (a) => a[Math.floor(r() * a.length)];
     const atoms = ['SSN', 'Account', 'Acct', 'Account Number', 'Routing', 'DOB', 'dateOfBirth', 'Name/DOB', 'Jane Doe', 'MRN', 'Member ID', 'PIN', 'No',
       'Passport', 'DL', 'on file', 'value', '123456789', '987-65-4321', '987 65 4321', '021000021', '1234567890', '9876.5432', '1234567.890123', '12345',
@@ -127,13 +137,15 @@ describe('#3998 never unmasks what main masked', () => {
       let t = '';
       const k = 2 + Math.floor(r() * 7);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      distinct.add(t);
       if (lost(t) || unmasks(t)) bad.push(['unmask', t]);
       // KNOWN LIMIT on main, not from this pass (pinned below): a card dash-glued to a date is found only once the date is gone
       if (/(?:1980|\d{8}|-03)[^\S\n]*-[^\S\n]*4111/.test(t)) continue;
       const again = (f) => clearDigits(f(f(t).text).text) !== clearDigits(f(t).text);
       if (again(maskText) && !again(baseMask)) bad.push(['idempotence', t]);
     }
-    expect(bad.length, JSON.stringify([...new Set(bad.map(String))].slice(0, 6))).toBe(0);
+    expect(distinct.size).toBeGreaterThan(19_000);
+    expect(bad.length, JSON.stringify(bad.slice(0, 6))).toBe(0);
   }, 180_000);
   it('known limit, same as main: a card dash-glued to a date needs a second call (the verifier holds the first)', () => {
     const t = 'DOB: 12/03/1980-4111 1111 1111 1111';
@@ -145,4 +157,56 @@ describe('#3998 never unmasks what main masked', () => {
       expect(growth4x((t) => maskText(t), (n) => unit.repeat(Math.ceil(n / unit.length)), 20_000), unit).toBeLessThan(LINEAR_4X_MAX);
     }
   }, 180_000);
+});
+
+// sanitizeFilename masks a spaced-out copy of the name ('/', '_' -> ' '). It used to return that copy as soon as it held any
+// finding, so a value only the name AS WRITTEN shows (a slashed date) came out readable. PR #153 review, FIX-FIRST.
+describe('#3998 r1 sanitizeFilename keeps what both views find', () => {
+  it.each([
+    ['DOB 12/03/1980 account=1234567890.pdf', 'DOB [REDACTED-DOB] account=[REDACTED-BANK].pdf'], // main hid the date
+    ['DOB 12/03/1980 account 1234567890.pdf', 'DOB [REDACTED-DOB] account [REDACTED-BANK].pdf'], // main leaked it too
+    ['DOB 12/03/1980 acct1234567890.pdf', 'DOB [REDACTED-DOB] acct [REDACTED-BANK].pdf'], // the spaced copy is longer
+    ['acct1234567890 DOB 12/03/1980.pdf', 'acct [REDACTED-BANK] DOB [REDACTED-DOB].pdf'],
+    ['acct_1234567890.pdf', 'acct [REDACTED-BANK].pdf'], // unchanged: found in the spaced copy only
+    ['DOB 12/03/1980.pdf', 'DOB [REDACTED-DOB].pdf'], // unchanged: found as written only
+    ['scan_2026/11 invoice.pdf', 'scan_2026_11 invoice.pdf'],
+    // masking the name as written FIRST, then spacing the result, would leave this date readable; main hides it
+    ['1980-12-03_987-65-4320_invoice.pdf', baseName('1980-12-03_987-65-4320_invoice.pdf')],
+  ])('%j', (input, want) => { expect(sanitizeFilename(input)).toBe(want); });
+
+  it('seeded fuzz: no value main hid is more readable, value by value (30,000 names)', () => {
+    const r = rng(153);
+    const pick = (a) => a[Math.floor(r() * a.length)];
+    const values = ['12/03/1980', '1980-12-03', '19801203', '987-65-4320', '567 34 8912', '567348912', '021000021', '7418529630', '9517.5384',
+      '4111 1111 1111 1111', '6011000990139424', 'D8264173', '64825', 'ABC39471'];
+    const words = ['DOB', 'dob=', 'SSN', 'ssn', 'Account', 'account=', 'acct', 'Routing', 'MRN', 'Member ID', 'PIN', 'Passport', 'DL', 'Name/DOB',
+      'Jane Doe', '**Account:**', 'invoice', 'scan', 'No', '2024'];
+    const seps = [' ', ' ', '_', '_', '-', '/', '=', '.', ': ', '', '\\', '**', '-_'];
+    /** Longest run of the value's digits that can be read in `out`, over name separators. */
+    const readable = (value, out) => {
+      const d = value.replace(/\D/g, '');
+      const text = out.replace(/(?<=\d)[ _.\/\\-]{1,3}(?=\d)/g, '');
+      for (let n = d.length; n > 0; n--) for (let i = 0; i + n <= d.length; i++) if (text.includes(d.slice(i, i + n))) return n;
+      return 0;
+    };
+    const distinct = new Set();
+    const bad = [];
+    for (let i = 0; i < 30_000; i++) {
+      let t = '';
+      const used = new Set();
+      const k = 2 + Math.floor(r() * 5);
+      for (let j = 0; j < k; j++) {
+        const v = r() < 0.5 ? pick(values) : null;
+        if (v && !used.has(v)) { used.add(v); t += v + pick(seps); } else t += pick(words) + pick(seps);
+      }
+      t += '.pdf';
+      distinct.add(t);
+      const head = sanitizeFilename(t);
+      const base = baseName(t);
+      // a mask may show a last 4, so up to 4 digits is not a readable value
+      for (const v of used) if (readable(v, head) > Math.max(4, readable(v, base))) bad.push([t, base, head]);
+    }
+    expect(distinct.size).toBeGreaterThan(25_000);
+    expect(bad.length, JSON.stringify(bad.slice(0, 4))).toBe(0);
+  }, 120_000);
 });
