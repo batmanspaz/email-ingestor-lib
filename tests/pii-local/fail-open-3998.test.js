@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { detectPii, maskText, sanitizeFilename } from '../../pii-rules.js';
 import { detectPii as baseDetect, maskText as baseMask, sanitizeFilename as baseName } from './support/pii-rules-main-72c558e.mjs';
+import { maskText as prevMask } from './support/pii-rules-pr153-113235e.mjs';
 import { verifyRedactedText, verifyLocal } from '../../pii-local-verify.js';
 import { generateCorpus } from './support/synthetic-docs.mjs';
 import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
@@ -209,4 +210,71 @@ describe('#3998 r1 sanitizeFilename keeps what both views find', () => {
     expect(distinct.size).toBeGreaterThan(25_000);
     expect(bad.length, JSON.stringify(bad.slice(0, 4))).toBe(0);
   }, 120_000);
+});
+
+// PR #153 review round 2: two checks added in e61ebe8 to recognise an existing mask dropped the whole value whenever a mask
+// was anywhere near it. A value is left alone only when it is a mask, or holds at most 4 clear digits.
+describe('#3998 r2 values next to, or partly under, an existing mask', () => {
+  it.each([
+    ['Name/DOB: XXXXX XXXXX 12/03/1980', 'Name/DOB: XXXXX XXXXX [REDACTED-DOB]'],
+    ['Name/DOB: XXXX/12/03/1980', 'Name/DOB: XXXX/[REDACTED-DOB]'],
+    ['Name/DOB: XXXX-12/03/1980', 'Name/DOB: XXXX-[REDACTED-DOB]'],
+    ['Name/DOB: XXXX-1980-12-03', 'Name/DOB: XXXX-[REDACTED-DOB]'],
+    ['Name/DOB: XXX XX 1980-12-03', 'Name/DOB: XXX XX [REDACTED-DOB]'],
+    ['Patient Name/DOB: Jane XXXX 12/03/1980', 'Patient Name/DOB: Jane XXXX [REDACTED-DOB]'],
+    ['Name/DOB: Jane Doe XXX-XX-6789 12/03/1980', 'Name/DOB: Jane Doe XXX-XX-6789 [REDACTED-DOB]'],
+    ['Name/DOB: Jane Doe 987-65-4321 12/03/1980', 'Name/DOB: Jane Doe XXX-XX-4321 [REDACTED-DOB]'], // same as masked in two passes
+    ['Name/DOB: 4111 1111 1111 1111.12/03/1980', 'Name/DOB: XXXX-XXXX-XXXX-1111.[REDACTED-DOB]'], // the last 4 is not a year
+    ['**Member ID:** 847261930-XXXX-XXXX-12', '**Member ID:** [REDACTED-MEDICAL-ID]'],
+    ['**Policy/Member ID:** ZXXX-XX-84726193', '**Policy/Member ID:** [REDACTED-MEDICAL-ID]'],
+    ['Member ID=021000021XXX-XX-6789', 'Member ID=[REDACTED-MEDICAL-ID]'],
+    ['**Member ID:** XXXX84726193', '**Member ID:** [REDACTED-MEDICAL-ID]'],
+    ['Member ID="XXX-XX-84726193"', 'Member ID="[REDACTED-MEDICAL-ID]"'],
+    ['**Passport:** XXX472619', '**Passport:** [REDACTED-PASSPORT]'],
+    ['**Account:** *1234 5678 9012', '**Account:** *[REDACTED-BANK]'],
+    ['Member ID=A7319-987-65-4321', 'Member ID=A[REDACTED-MEDICAL-ID]-XXX-XX-4321'], // the part no other rule claimed
+  ])('masked: %j', (input, want) => {
+    const once = maskText(input).text;
+    expect(once).toBe(want);
+    expect(maskText(once).text).toBe(once);
+  });
+  it.each(['Member ID="XXX-XX-6789"', '**Member ID:** XXXXX4321', 'MRN**x-XXXX-XXXX-XXXX-1111.', 'Member ID="PIN-XXXX-XXXX-XXXX-1111"',
+    'Member ID="XXX-XX-6789-XXX-XX-4321"', 'Account *1234 12/03/2026', 'Account *1234 2026-12-03'])('a mask, or at most 4 clear digits, stays: %j', (t) => {
+    expect(maskText(t).text).toBe(t);
+  });
+
+  it('seeded fuzz: nothing main or 113235e hides is readable, and a second pass changes nothing (40,000 mixes)', () => {
+    const r = rng(20261224);
+    const pick = (a) => a[Math.floor(r() * a.length)];
+    // [text, its clear digits]: digits do not repeat across values
+    const values = ['12/03/1980', '1957-08-26', '19640715', '987-65-4320', '567348912', '021000021', '7418529630', '9517.5384', '4111 1111 1111 1111', 'D8264173',
+      '847261930-XXXX-XXXX-12', 'ZXXX-XX-84726193', '021000021XXX-XX-6789', 'XXXX35791468', 'XXX-XX-62951847', 'D3726XXXX4815', 'XXX-XX-6789', 'XXXX-XXXX-XXXX-2468', '****1357'];
+    const words = ['Name/DOB', 'Patient Name/DOB', 'DOB', 'dateOfBirth', 'Member ID', 'MRN', 'Account', 'Acct', 'SSN', 'Routing', 'PIN', 'Passport', 'DL', 'No',
+      'Jane Doe', 'XXXXX XXXXX', 'Jane XXXX', 'XXXX', 'XXX', 'XX', 'visit'];
+    const seps = [' ', ' ', ': ', ':** ', '** ', '**', '*', '=', '="', '"', '/', '-', ' - ', '.', '_', ' | ', '\n', ''];
+    const readable = (value, out) => {
+      const d = value.replace(/\D/g, '');
+      const text = out.replace(/(?<=\d)[ _.\/\\-]{1,3}(?=\d)/g, '');
+      for (let n = d.length; n > 4; n--) for (let i = 0; i + n <= d.length; i++) if (text.includes(d.slice(i, i + n))) return n;
+      return 4; // up to 4 clear digits is a last 4
+    };
+    const distinct = new Set();
+    const bad = [];
+    for (let i = 0; i < 40_000; i++) {
+      let t = '';
+      const used = new Set();
+      const k = 2 + Math.floor(r() * 5);
+      for (let j = 0; j < k; j++) {
+        const v = r() < 0.4 ? pick(values) : null;
+        if (v && !used.has(v)) { used.add(v); t += v + pick(seps); } else t += pick(words) + pick(seps);
+      }
+      distinct.add(t);
+      const head = maskText(t).text;
+      const olds = [baseMask(t).text, prevMask(t).text];
+      for (const v of used) if (readable(v, head) > Math.min(...olds.map((o) => readable(v, o)))) bad.push(['readable', t, ...olds, head]);
+      if (maskText(head).text !== head && baseMask(olds[0]).text === olds[0]) bad.push(['second pass', t, head, maskText(head).text]);
+    }
+    expect(distinct.size).toBeGreaterThan(35_000);
+    expect(bad.length, JSON.stringify(bad.slice(0, 5), null, 1)).toBe(0);
+  }, 180_000);
 });
