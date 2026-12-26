@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { maskText } from '../../pii-rules.js';
 import { verifyRedactedText } from '../../pii-local-verify.js';
+import { cpuGrowth4x } from './support/scaling.mjs';
 
 const AFTER = ['', '.', ',', ';', ':', ')', '?', '!', '"', "'", '\u2019', '.\n', '. Thanks', ', due'];
 const clear = (t) => maskText(t).text.replace(/X[X-]*-\d{4}(?!\d)/g, 'M');
@@ -57,4 +58,16 @@ describe('#4225 r1: the verifier holds a 10- to 17-digit number after an SSN lab
   it.each(['SSN XXX-XX-4321 Phone 4155550100', 'SSN: XXX-XX-4321 4155550100', 'SSN XXX-XX-4321\n4155550100', 'EIN 12-3456789 Order 1234567890', 'SSN on file. Tracking 123456789012'])('passes: %j', (t) => {
     expect(verifyRedactedText(t)).toEqual({ ok: true, residual: [] });
   });
+});
+
+describe('#4225 r2: many streets or items on one long line under a masked street stay linear', () => {
+  it.each([
+    ['Ship to: 12 Main St, ', '2 EGGS LARGE 12 CT, '],
+    ['Ship to: 12 Main St, ', '12 Main St, '],
+    ['Ship to:\n12 Main St\n', 'x 14 Oak Ave, '],
+  ])('%j + %j repeated, 40 KB -> 160 KB: about 4x the CPU time (it was 10x)', (head, unit) => {
+    let best = Infinity; // the best of 3: a busy runner slows some measurements, a quadratic pass slows all
+    for (let k = 0; k < 3 && best >= 5; k++) best = Math.min(best, cpuGrowth4x(maskText, (n) => head + unit.repeat(Math.ceil(n / unit.length)), 40_000));
+    expect(best).toBeLessThan(6);
+  }, 60_000);
 });
