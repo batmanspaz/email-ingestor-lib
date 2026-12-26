@@ -865,11 +865,13 @@ export function maskText(text, opts) {
   // text it does not touch keeps exactly the output main gives.
   let cands = scanned.extra;
   let added = false;
+  let last = null; // the latest re-read and the text it read: the #4225 loop below starts from it instead of reading twice
   for (let round = 0; round < 5; round++) {
     const next = addExtra(src, findings, cands);
     if (next !== findings) { added = true; ({ findings, out } = sweepOutput(src, next, asFinding, kindOf)); } else if (round) break;
     if (!findings.length) break; // nothing masked: the output is the source, and a second read would find the same nothing
-    const again = scan(out, opts);
+    const again = scan(out, opts, { reread: !added });
+    last = added ? null : { out, again };
     cands = toSource(out, findings, added ? [...again.findings, ...again.extra] : again.extra);
   }
   // #4225: a value beside another one ('PIN 12345-4111 1111 1111 1111', 'SSN 000123456789 987-65-4321', a second street
@@ -877,7 +879,7 @@ export function maskText(text, opts) {
   // except the table pairing (3a'): the row under a table reads as another row once the row above is masked, and an order
   // or phone line there must stay. Add-only, like the loop above.
   for (let round = 0; findings.length && round < 8; round++) {
-    const again = scan(out, opts, { reread: true });
+    const again = last?.out === out ? last.again : scan(out, opts, { reread: true });
     const next = addExtra(src, findings, toSource(out, findings, [...again.findings, ...again.extra]));
     if (next === findings) break;
     ({ findings, out } = sweepOutput(src, next, asFinding, kindOf));
