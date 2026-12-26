@@ -158,13 +158,26 @@ const ITEM_SIZE = /(?<![ \t](?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\.?)[ \
 const QTY_BEFORE = /(?<![A-Za-z])(?:qty|quantity)[ \t.:#]*$/i;
 const isItemLine = (before, street) => QTY_BEFORE.test(before) || ITEM_COUNT.test(street) || ITEM_SIZE.test(street);
 const ADDRESS_MASK = '[REDACTED-ADDRESS]';
-/** May the re-read claim the street at slice[i..]? Under a masked street only the next line, from its start. */
-function rereadStreet(slice, i, street) {
-  const ls = slice.lastIndexOf('\n', i - 1) + 1;
-  const before = slice.slice(ls, i);
-  if (isItemLine(before.slice(-24), street)) return false;
-  if (!slice.includes(ADDRESS_MASK)) return true; // the label's first street, hidden until now by the value beside it
-  return ls > 0 && !/[A-Za-z0-9]/.test(before) && slice.slice(slice.lastIndexOf('\n', ls - 2) + 1, ls).includes(ADDRESS_MASK);
+/**
+ * May the re-read claim the street at slice[i..]? Under a masked street only the next line, from its start. The answers that
+ * hold for a whole line are worked out once per line (matches come in order): per match it was quadratic on one long line (r2).
+ */
+function rereadStreets(slice) {
+  const hasMask = slice.includes(ADDRESS_MASK);
+  let ls = 0; // the current line, slice[ls..le)
+  let le = -1;
+  let from = 0; // a street may start up to here: nothing but blanks and marks before it, and the line above is masked
+  return (i, street) => {
+    if (i > le) {
+      ls = slice.lastIndexOf('\n', i - 1) + 1;
+      const nl = slice.indexOf('\n', i);
+      le = nl < 0 ? slice.length : nl;
+      const under = hasMask && ls > 0 && slice.slice(slice.lastIndexOf('\n', ls - 2) + 1, ls).includes(ADDRESS_MASK);
+      from = under ? ls + slice.slice(ls, le).search(/[A-Za-z0-9]/) : -1;
+    }
+    if (isItemLine(slice.slice(Math.max(ls, i - 24), i), street)) return false;
+    return !hasMask || i <= from; // no mask: the label's first street, hidden until now by the value beside it
+  };
 }
 
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
@@ -685,13 +698,15 @@ function scan(src, opts = {}, { reread = false } = {}) {
     // A vendor's clear street never shields a person's misread one, and a false 'Tower 1N' never shields a real
     // 'Testing In' under it. Over-masking a vendor street or a 'Tower 1N' costs keep %, never privacy.
     const clear = new RegExp(STREET_RE_SOURCE, 'g');
+    let allowed = reread ? rereadStreets(slice) : null;
     for (let m = clear.exec(slice); m; m = clear.exec(slice)) {
-      if (reread && !rereadStreet(slice, m.index, m[0])) continue;
+      if (allowed && !allowed(m.index, m[0])) continue;
       if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
     }
     const confused = new RegExp(CONFUSED_STREET_RE_SOURCE, 'g');
+    allowed = reread ? rereadStreets(slice) : null; // from the first line again
     for (let m = confused.exec(slice); m; m = confused.exec(slice)) {
-      if (!reread || rereadStreet(slice, m.index, m[0])) claim('address', p + m.index, p + m.index + m[0].length);
+      if (!allowed || allowed(m.index, m[0])) claim('address', p + m.index, p + m.index + m[0].length);
     }
   }
 
