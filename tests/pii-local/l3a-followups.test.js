@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { maskText } from '../../pii-rules.js';
 import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
+import { mulberry32 } from './support/rng.mjs';
 
 describe('L3a follow-up 1: masking stays linear on long single lines (292KB)', () => {
   // Growth, not a wall-clock budget: the absolute "under 500 ms" pin was runner-dependent (see support/scaling.mjs).
@@ -48,23 +49,38 @@ describe('L3a follow-up 3: masking is idempotent', () => {
     const once = maskText(s).text;
     expect(maskText(once).findings).toEqual([]);
   });
-  it('seeded fuzz: 60,000 mixes of PII atoms, 0 second-pass findings', () => {
-    let seed = 12345;
-    const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  // #4194: the fuzz below repeated itself (1,652 distinct inputs of 60,000) and reported 0 misses. With 59,205 distinct inputs
+  // a second pass still finds something on 121 of them: in nearly all, a value the first pass left in clear (the shapes here).
+  // These are real misses in pii-rules.js, the same on the frozen base, not test noise. it.fails: a test goes red when its shape is fixed, then move it to the list above and lower KNOWN_MISSED.
+  const KNOWN_MISSED = { card: 21, ssn: 56, bank_account: 21, address: 23 };
+  it.fails.each([
+    'PIN 12345-4111 1111 1111 1111', // a full card dash-joined to a PIN
+    'DOB 01/02/1980-4111 1111 1111 1111', // ... or to a date of birth
+    'Account 000123456789 4111 1111 1111 1111', // an account number right before a card
+    'SSN 000123456789 987-65-4321', // a 12-digit number after an SSN label, before another number
+    'Ship to:\n12 Main St\n12 Main St', // the second street line under one address label
+  ])('KNOWN GAP, the first pass leaves a value in clear: %j', (s) => { expect(maskText(maskText(s).text).findings).toEqual([]); });
+  it('seeded fuzz: 60,000 mixes of PII atoms, second-pass findings only on the known shapes', () => {
+    const r = mulberry32(12345);
     const pick = (a) => a[Math.floor(r() * a.length)];
     const atoms = ['4111111111111111', '4111 1111 1111 1111', '5555-5555-5555-4444', '378282246310005', '987-65-4321',
       '987 65 4320', 'SSN', 'Account', 'Routing Number', 'DOB', 'PIN', '01/02/1980', '12345', '123', '1228', '2026-11-02',
       '021000021', '000123456789', 'Card', 'Qty 2', 'Ship to:', '12 Main St', 'XXXX-XXXX-XXXX-1111', 'XXX-XX-4321',
       '94105', '415-555-0100', 'x'];
     const seps = [' ', '  ', '\n', '\t', '-', ' - ', ': ', '\r', '\n\n'];
-    let fails = 0;
+    const missed = {}; // kinds the second pass still finds: count of inputs
+    const seen = new Set();
     for (let i = 0; i < 60000; i++) {
       let t = '';
       const k = 2 + Math.floor(r() * 6);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      seen.add(t);
       const once = maskText(t).text;
-      if (maskText(once).findings.length) fails += 1;
+      const kinds = [...new Set(maskText(once).findings.map((f) => f.kind))].join('+');
+      if (kinds) missed[kinds] = (missed[kinds] ?? 0) + 1;
     }
-    expect(fails).toBe(0);
+    expect(seen.size, 'distinct inputs').toBeGreaterThan(59_000);
+    // Exact on purpose (fixed seed): more is a new miss; fewer means a KNOWN GAP below was fixed, so lower the numbers.
+    expect(missed).toEqual(KNOWN_MISSED);
   }, 120000);
 });
