@@ -2,6 +2,7 @@
 // did not see it. The real SDK talks to a fake API on 127.0.0.1 here: the partial message it keeps (stream.currentMessage)
 // is what the fix reads, so a mocked SDK would prove nothing. Fake key, no request leaves this machine.
 import http from 'node:http';
+import Anthropic from '@anthropic-ai/sdk';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 
 let server;
@@ -125,4 +126,15 @@ describe.each([
       expect(opts.log.error).toHaveBeenCalledTimes(1);
     }
   });
+});
+
+// ocr.js uses the SDK's 5-minute idle limit, too long to wait for here: the same SDK with a short limit shows that a STALL
+// (the socket stays open, no data) ends like a drop, with the partial message still readable.
+it('#4210 the SDK keeps currentMessage when the stream stalls', async () => {
+  script = (res) => { start(res); text(res, 'x'.repeat(90)); };
+  const client = new Anthropic({ streamIdleTimeout: 100 });
+  const stream = client.messages.stream({ model: 'm', max_tokens: 10, messages: [{ role: 'user', content: 'x' }] });
+  await expect(stream.finalMessage()).rejects.toThrow(/no data/i);
+  expect(stream.currentMessage.usage).toEqual(START_USAGE);
+  expect(stream.currentMessage.content[0].text).toHaveLength(90);
 });

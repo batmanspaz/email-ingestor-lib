@@ -484,6 +484,22 @@ function assertPiiCleared(opts) {
   throw e;
 }
 
+/**
+ * #4210: a stream that stalls (the SDK gives up after 5 idle minutes) or drops was still billed for its input and for
+ * what it wrote so far, but record() only ran after finalMessage(). The SDK keeps the partial message on
+ * `currentMessage` (cleared when a stream finishes, so a finished call is never recorded twice). Output tokens arrive
+ * only at the end, so they are estimated from the text received, on the high side. Never throws.
+ */
+function recordUnfinishedSpend(stream, costTracker, log, label, filename) {
+  try {
+    const partial = stream?.currentMessage;
+    if (!partial?.usage) return; // nothing was billed, or it was recorded already
+    const written = Math.ceil(replyText(partial).length / 3);
+    const cost = costTracker.record({ ...partial.usage, output_tokens: Math.max(partial.usage.output_tokens || 0, written) }, OCR_MODEL);
+    log.info(`${label}: $${(cost || 0).toFixed(4)} — ${filename}`);
+  } catch { /* the failure itself is still reported by the caller */ }
+}
+
 export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
   assertPiiCleared(opts);
   const costTracker = opts.costTracker || NOOP_COST_TRACKER;
@@ -531,6 +547,7 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
     return fail('cost_cap');
   }
 
+  let stream;
   try {
     const anthropic = getClient();
     // .stream(...).finalMessage() rather than .create(): above ~16k max_tokens
@@ -538,7 +555,7 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
     // operations that may take longer than 10 minutes"), and a 20-page scan
     // measured 122s at 16k. Same response shape either way — only the transport
     // changes, so every caller and the parse path below are unaffected.
-    const response = await anthropic.messages.stream({
+    stream = anthropic.messages.stream({
       model: OCR_MODEL,
       max_tokens: MAX_OUTPUT_TOKENS,
       // No cache_control here -- and DO NOT add one just because UNIVERSAL_PROMPT
@@ -579,7 +596,8 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
           },
         ],
       }],
-    }).finalMessage();
+    });
+    const response = await stream.finalMessage();
 
     const usage = response.usage || {};
     const cost = costTracker.record(usage, OCR_MODEL);
@@ -592,6 +610,7 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
 
     return success({ rawText, structured, parsed, usage, cost, pagesStart, pagesExtracted, pagesTotal, truncated });
   } catch (err) {
+    recordUnfinishedSpend(stream, costTracker, log, 'OCR cost', filename);
     log.error(`OCR failed for ${filename}`, { error: err.message });
     return fail('api_error', err.message);
   }
@@ -630,6 +649,7 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
 
   const mediaType = EXT_TO_MIME[ext.toLowerCase()] || 'image/jpeg';
 
+  let stream;
   try {
     const anthropic = getClient();
     // .stream(...).finalMessage() rather than .create(): above ~16k max_tokens
@@ -637,7 +657,7 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
     // operations that may take longer than 10 minutes"), and a 20-page scan
     // measured 122s at 16k. Same response shape either way — only the transport
     // changes, so every caller and the parse path below are unaffected.
-    const response = await anthropic.messages.stream({
+    stream = anthropic.messages.stream({
       model: OCR_MODEL,
       max_tokens: MAX_OUTPUT_TOKENS,
       // Same UNIVERSAL_PROMPT, same reasoning as ocrImagePdf above: ~850
@@ -660,7 +680,8 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
           },
         ],
       }],
-    }).finalMessage();
+    });
+    const response = await stream.finalMessage();
 
     const usage = response.usage || {};
     const cost = costTracker.record(usage, OCR_MODEL);
@@ -676,6 +697,7 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
     // "this path never reports completeness" (F7).
     return success({ rawText, structured, parsed, usage, cost, pagesStart: 1, pagesExtracted: null, pagesTotal: null, truncated });
   } catch (err) {
+    recordUnfinishedSpend(stream, costTracker, log, 'Image OCR cost', filename);
     log.error(`Image OCR failed for ${filename}`, { error: err.message });
     return fail('api_error', err.message);
   }
