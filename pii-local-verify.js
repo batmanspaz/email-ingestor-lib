@@ -32,6 +32,7 @@ const XSCRIPT = {
   'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P', 'Օ': 'O', 'օ': 'o',
 };
 const FILLERS = /[\u2800\u3164\u115F\u1160\uFFA0]/g;
+const LONG_AFTER_SSN = /(?<![A-Za-z])(?:ssns?|s\.s\.n\.?|ss[ \t]*#|soc(?:ial|\.)?\s+sec(?:urity|\.)?)(?![a-z])(?:[\s:#.()=*|-]|numbers?|no\.?){0,12}(?<!\d)\d{10,17}(?!\d)/i;
 const LONE_CR = /\r(?!\n)/;
 const HAS_FILLER = new RegExp(FILLERS.source); // for .test: a /g regex keeps state between calls
 const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
@@ -459,6 +460,9 @@ function checkRedactedText(text, streetLineCheck, push) {
   const nt = normalise(text);
   if (/(?<!\d)\d{3}[ ._-]\d{2}[ ._-]{0,3}X{3}-X{2}-\d{4}/.test(nt)
       || /(?:ssn|social\s+security|ss\s*#)[^\n]{0,12}(?<!\d)\d{5}[ ._-]{0,3}X{3}-X{2}-\d{4}/i.test(nt)) push('ssn', 'redacted_text');
+  // #4225: 10 to 17 digits right after an SSN label. Read with the masks in place, so in 'SSN XXX-XX-4321 4155550100' the
+  // phone is not the label's value.
+  if (LONG_AFTER_SSN.test(nt)) push('ssn', 'redacted_text');
   // 2. D10: a person's street line in cloud-bound text
   if (streetLineCheck && hasPersonStreetLine(text)) push('address', 'street_line');
   return unmasked;

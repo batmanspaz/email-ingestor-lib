@@ -70,11 +70,12 @@ describe('L3a follow-up 3: masking is idempotent', () => {
       expect(cpuGrowth4x(maskText, (n) => unit.repeat(Math.ceil(n / unit.length)), 20_000), unit).toBeLessThan(LINEAR_4X_MAX);
     }
   }, 60_000);
-  // #4194 / #4225: 121 of 59,205 distinct inputs until #4225, now 2. Both are no miss: the second call pairs a table header
-  // ('Routing Number: SSN', 'PIN - Account') with a line under the table, which the first call leaves alone on purpose
-  // (an order or phone line there must stay).
-  const KNOWN_MISSED = { ssn: 1, bank_account: 1 };
-  it('seeded fuzz: 60,000 mixes of PII atoms, second-pass findings only where a table header reaches a later line', () => {
+  // #4194 / #4225: 121 of 59,205 distinct inputs until #4225, now 11, all on purpose. ssn, bank_account: the second call pairs a
+  // table header ('Routing Number: SSN', 'PIN - Account') with a line under the table (an order or phone line there must
+  // stay). address: a second street on the same line as the masked one or past a blank line is not claimed (r1: item lines and
+  // a seller's street are there).
+  const KNOWN_MISSED = { address: 9, ssn: 1, bank_account: 1 };
+  it('seeded fuzz: 60,000 mixes of PII atoms, second-pass findings only on the two known shapes', () => {
     const r = mulberry32(12345);
     const pick = (a) => a[Math.floor(r() * a.length)];
     const atoms = ['4111111111111111', '4111 1111 1111 1111', '5555-5555-5555-4444', '378282246310005', '987-65-4321',
