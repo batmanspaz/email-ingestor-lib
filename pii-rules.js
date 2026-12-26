@@ -849,6 +849,7 @@ export function maskText(text, opts) {
   for (let round = 0; round < 5; round++) {
     const next = addExtra(src, findings, cands);
     if (next !== findings) { added = true; ({ findings, out } = sweepOutput(src, next, asFinding, kindOf)); } else if (round) break;
+    if (!findings.length) break; // nothing masked: the output is the source, and a second read would find the same nothing
     const again = scan(out, opts);
     cands = toSource(out, findings, added ? [...again.findings, ...again.extra] : again.extra);
   }
@@ -856,7 +857,7 @@ export function maskText(text, opts) {
   // line under one label) is readable only once its neighbour is a mask, so every text is read again by all the rules
   // except the table pairing (3a'): the row under a table reads as another row once the row above is masked, and an order
   // or phone line there must stay. Add-only, like the loop above.
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; findings.length && round < 8; round++) {
     const again = scan(out, opts, { tables: false });
     const next = addExtra(src, findings, toSource(out, findings, [...again.findings, ...again.extra]));
     if (next === findings) break;
