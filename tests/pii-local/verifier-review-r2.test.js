@@ -1,6 +1,7 @@
 // #2945 L3b — lib#112 Tier 2 round-2 re-check findings, pinned before the fixes. SYNTHETIC values only.
 import { describe, it, expect } from 'vitest';
 import { verifyLocal } from '../../pii-local-verify.js';
+import { mulberry32 } from './support/rng.mjs';
 
 const NEUTRAL = 'EXAMPLE CO\nTHANK YOU';
 const run = (redactedText, read = NEUTRAL) => verifyLocal({ buffer: Buffer.from('x'), redactedText, kind: 'image', streetLineCheck: true,
@@ -45,8 +46,7 @@ describe('r2 HIGH: stacked header labels read the value in their own column', ()
 
 describe('r2 MEDIUM: no false card holds on phones, UPCs, order numbers, dotted amounts', () => {
   it('none of 400 seeded clean lines is held', async () => {
-    let seed = 7;
-    const r = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const r = mulberry32(7);
     const dig = (n) => Array.from({ length: n }, () => Math.floor(r() * 10)).join('');
     let heldN = 0;
     const seen = new Set();

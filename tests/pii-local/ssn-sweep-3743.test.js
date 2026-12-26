@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { maskText } from '../../pii-rules.js';
 import { ssnSweepEdits, SSN_SWEEP_VECTORS, isDateTriple } from '../../pii-ssn-sweep.js';
+import { mulberry32 } from './support/rng.mjs';
 
 const apply = (t) => {
   let out = ''; let at = 0;
@@ -105,8 +106,8 @@ describe('lib#140 T2 r1', () => {
     expect(t4 / t1, `${t1.toFixed(1)} / ${t4.toFixed(1)} ms`).toBeLessThanOrEqual(8);
   });
   it('seeded fuzz (3k): a second call never shows a digit the first hid; the sweep is done after one call', () => {
-    let seed = 140;
-    const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const r = mulberry32(140);
+    const rnd = (n) => Math.floor(r() * n);
     const parts = ['234', '56', '7891', '123456789', '1234', '2025', '01', '31', 'XXX', '-', ' - ', ' ', '\t', '\u2013', 'TIN ', 'SSN ',
       'Acct ', '4111', '98765', '659-7', '85 670', '62-8469'];
     const bad = [];
