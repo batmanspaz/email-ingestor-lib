@@ -58,13 +58,16 @@ describe('L3a follow-up 3: masking is idempotent', () => {
       '94105', '415-555-0100', 'x'];
     const seps = [' ', '  ', '\n', '\t', '-', ' - ', ': ', '\r', '\n\n'];
     let fails = 0;
+    const seen = new Set();
     for (let i = 0; i < 60000; i++) {
       let t = '';
       const k = 2 + Math.floor(r() * 6);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      seen.add(t);
       const once = maskText(t).text;
       if (maskText(once).findings.length) fails += 1;
     }
+    expect(seen.size, 'distinct inputs').toBeGreaterThan(59_000);
     expect(fails).toBe(0);
   }, 120000);
 });

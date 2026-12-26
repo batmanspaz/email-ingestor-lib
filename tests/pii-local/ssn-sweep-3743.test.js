@@ -110,12 +110,15 @@ describe('lib#140 T2 r1', () => {
     const parts = ['234', '56', '7891', '123456789', '1234', '2025', '01', '31', 'XXX', '-', ' - ', ' ', '\t', '\u2013', 'TIN ', 'SSN ',
       'Acct ', '4111', '98765', '659-7', '85 670', '62-8469'];
     const bad = [];
+    const seen = new Set();
     for (let i = 0; i < 3000; i++) {
       let t = '';
       for (let k = 0, n = 3 + rnd(10); k < n; k++) t += parts[rnd(parts.length)];
+      seen.add(t);
       const once = maskText(t).text;
       if (ssnSweepEdits(once).edits.length || digitsShown(maskText(once).text) > digitsShown(once)) bad.push(t);
     }
+    expect(seen.size, 'distinct inputs').toBeGreaterThan(2_950);
     expect(bad.slice(0, 5)).toEqual([]);
   });
 });

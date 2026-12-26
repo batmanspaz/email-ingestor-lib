@@ -69,12 +69,15 @@ describe('#3544 coverage: head masks every character base masked', () => {
       'Member ID', 'Member ID ', 'Account ', 'Routing ', 'Routing Number', 'Acct #', 'MRN'];
     const seps = [' ', '   ', '\n', '\t', '-', ' - ', ': ', '', ''];
     const fails = [];
+    const seen = new Set();
     for (let i = 0; i < 60000; i++) {
       let t = '';
       const k = 2 + Math.floor(r() * 7);
       for (let j = 0; j < k; j++) t += pick(atoms) + pick(seps);
+      seen.add(t);
       if (lost(t).length && fails.length < 5) fails.push(t);
     }
+    expect(seen.size, 'distinct inputs').toBeGreaterThan(59_000);
     expect(fails).toEqual([]);
   }, 120_000);
 
