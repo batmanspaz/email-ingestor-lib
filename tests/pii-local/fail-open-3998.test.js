@@ -151,10 +151,11 @@ describe('#3998 never unmasks what main masked', () => {
     expect(maskText('Passport=021000021-4111 1111 1111 1111').text).toBe(want);
     expect(maskText(want).text).toBe(want);
   });
-  it('known limit, same as main: after a plain label that card needs a second call (the verifier holds the first)', () => {
+  it('#4225: after a plain label that card is masked on the first call (main needed a second)', () => {
     const t = 'DOB: 12/03/1980-4111 1111 1111 1111';
-    expect(maskText(t).text).toBe(baseMask(t).text);
-    expect(verifyRedactedText(maskText(t).text).ok).toBe(false);
+    expect(baseMask(t).text).toContain('4111 1111');
+    expect(maskText(t).text).toBe('DOB: [REDACTED-DOB]-XXXX-XXXX-XXXX-1111');
+    expect(verifyRedactedText(maskText(t).text).ok).toBe(true);
   });
   it('linear on long crafted input', () => {
     for (const unit of ['**Account:** ', 'dob=/', 'Name/DOB: Jane ', 'Acct 123.456.', '**SSN:** 123456789-', '*', 'account="']) {

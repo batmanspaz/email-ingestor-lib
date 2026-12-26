@@ -2,7 +2,7 @@
 // dev-rules §10.1 review cap; GREEN since L4a (interval index, linear mask assembly, SSN-dash-SSN, table cell shape). Synthetic only.
 import { describe, it, expect } from 'vitest';
 import { maskText } from '../../pii-rules.js';
-import { growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
+import { cpuGrowth4x, growth4x, LINEAR_4X_MAX } from './support/scaling.mjs';
 import { mulberry32 } from './support/rng.mjs';
 
 describe('L3a follow-up 1: masking stays linear on long single lines (292KB)', () => {
@@ -45,22 +45,36 @@ describe('L3a follow-up 3: masking is idempotent', () => {
     '94105\rXXX-XX-4321\t987-65-4321-987-65-4321  2026-11-02\r',
     'x - 5555-5555-5555-4444 021000021-987-65-4321-987-65-4321  378282246310005 - ',
     'Card  Account\nShip to:\n5555-5555-5555-4444\t5555-5555-5555-4444 01/02/1980\tQty 2\t',
-  ])('%j', (s) => {
-    const once = maskText(s).text;
-    expect(maskText(once).findings).toEqual([]);
-  });
-  // #4194: the fuzz below repeated itself (1,652 distinct inputs of 60,000) and reported 0 misses. With 59,205 distinct inputs
-  // a second pass still finds something on 121 of them: in nearly all, a value the first pass left in clear (the shapes here).
-  // These are real misses in pii-rules.js, the same on the frozen base, not test noise. it.fails: a test goes red when its shape is fixed, then move it to the list above and lower KNOWN_MISSED.
-  const KNOWN_MISSED = { card: 21, ssn: 56, bank_account: 21, address: 23 };
-  it.fails.each([
+    // #4225 (it.fails until then): a value read only once the one beside it is a mask
     'PIN 12345-4111 1111 1111 1111', // a full card dash-joined to a PIN
     'DOB 01/02/1980-4111 1111 1111 1111', // ... or to a date of birth
     'Account 000123456789 4111 1111 1111 1111', // an account number right before a card
     'SSN 000123456789 987-65-4321', // a 12-digit number after an SSN label, before another number
     'Ship to:\n12 Main St\n12 Main St', // the second street line under one address label
-  ])('KNOWN GAP, the first pass leaves a value in clear: %j', (s) => { expect(maskText(maskText(s).text).findings).toEqual([]); });
-  it('seeded fuzz: 60,000 mixes of PII atoms, second-pass findings only on the known shapes', () => {
+    'Ship to:-4111111111111111 94105\t5555-5555-5555-4444  12 Main St-', // a street whose match began before a mask
+  ])('%j', (s) => {
+    const once = maskText(s).text;
+    expect(maskText(once).findings).toEqual([]);
+  });
+  // #4225: nothing of the value is left, not only that a second pass agrees.
+  it.each([
+    ['PIN 12345-4111 1111 1111 1111', 'PIN [REDACTED-PIN]-XXXX-XXXX-XXXX-1111'],
+    ['DOB 01/02/1980-4111 1111 1111 1111', 'DOB [REDACTED-DOB]-XXXX-XXXX-XXXX-1111'],
+    ['Account 000123456789 4111 1111 1111 1111', 'Account [REDACTED-BANK] XXXX-XXXX-XXXX-1111'],
+    ['SSN 000123456789 987-65-4321', 'SSN XXX-XX-6789 XXX-XX-4321'],
+    ['Ship to:\n12 Main St\n12 Main St', 'Ship to:\n[REDACTED-ADDRESS]\n[REDACTED-ADDRESS]'],
+  ])('#4225 one pass: %j', (s, want) => { expect(maskText(s).text).toBe(want); });
+  it('#4225: the re-read is linear in CPU time (4x the input costs under 8x)', () => {
+    for (const unit of ['PIN 12345-4111 1111 1111 1111\n', 'Account 000123456789 4111 1111 1111 1111 ', 'Ship to:\n12 Main St\n12 Main St\n',
+      'SSN   Account\n987654321-1234 5678 9012\n\n', 'Ship to: 94105 4111 1111 1111 1111 12 Main St\n', '94105\t4111 1111 1111 1111 ']) {
+      expect(cpuGrowth4x(maskText, (n) => unit.repeat(Math.ceil(n / unit.length)), 20_000), unit).toBeLessThan(LINEAR_4X_MAX);
+    }
+  }, 60_000);
+  // #4194 / #4225: 121 of 59,205 distinct inputs until #4225, now 2. Both are no miss: the second call pairs a table header
+  // ('Routing Number: SSN', 'PIN - Account') with a line under the table, which the first call leaves alone on purpose
+  // (an order or phone line there must stay).
+  const KNOWN_MISSED = { ssn: 1, bank_account: 1 };
+  it('seeded fuzz: 60,000 mixes of PII atoms, second-pass findings only where a table header reaches a later line', () => {
     const r = mulberry32(12345);
     const pick = (a) => a[Math.floor(r() * a.length)];
     const atoms = ['4111111111111111', '4111 1111 1111 1111', '5555-5555-5555-4444', '378282246310005', '987-65-4321',
@@ -80,7 +94,7 @@ describe('L3a follow-up 3: masking is idempotent', () => {
       if (kinds) missed[kinds] = (missed[kinds] ?? 0) + 1;
     }
     expect(seen.size, 'distinct inputs').toBeGreaterThan(59_000);
-    // Exact on purpose (fixed seed): more is a new miss; fewer means a KNOWN GAP below was fixed, so lower the numbers.
+    // Exact on purpose (fixed seed): more is a new miss; if fewer, lower the numbers.
     expect(missed).toEqual(KNOWN_MISSED);
   }, 120000);
 });
