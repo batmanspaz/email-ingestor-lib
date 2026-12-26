@@ -195,7 +195,11 @@ describe('#2421 poll_still_screens_draft_spam_trash (with ingestSent on)', () =>
 
     expect(handledIds(handler)).toEqual(['ok1']);
     expect(stats.sentIngested).toBe(1);
-    expect(readStateFile().accounts[ME].processedIds).toEqual(expect.arrayContaining(['d1', 'st1', 'ss1', 'sp1', 't1', 'ok1']));
+    // #3858 P2: DRAFT and handled ids are ringed; SPAM/TRASH ids (incl. SENT+SPAM / SENT+TRASH) are screened but NOT
+    // ringed, so a later "Not junk" / restore re-lists them once. Before #3858 this expected all six ids in the ring.
+    const ringNow = readStateFile().accounts[ME].processedIds;
+    expect(ringNow).toEqual(expect.arrayContaining(['d1', 'ok1']));
+    for (const id of ['st1', 'ss1', 'sp1', 't1']) expect(ringNow).not.toContain(id);
   });
 });
 

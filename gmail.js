@@ -286,6 +286,10 @@ async function withRetry(fn, label = 'gmail') {
  *  inbox surge. Hitting it is not lossy so long as the caller honours
  *  `truncated`; it just means the window drains over several runs. */
 const MAX_HISTORY_IDS_PER_CALL = 500;
+// #3858 P2: history types getHistory asks for. labelRemoved carries a message
+// leaving Spam/Trash; only removals of these labels re-list a message.
+const HISTORY_TYPES = Object.freeze(['messageAdded', 'labelRemoved']);
+const REENTRY_LABELS = new Set(['SPAM', 'TRASH']);
 
 export class GmailClient {
   /** OAuth2 client — private on purpose: a readOnly client must not hand out the credential
@@ -421,7 +425,8 @@ export class GmailClient {
    * Returns null if history expired (caller should reset).
    *
    * @returns {Promise<null|{ids:string[], truncated:boolean,
-   *   historyIdById:Record<string,string>, lastEnumeratedHistoryId:string|null}>}
+   *   historyIdById:Record<string,string>, lastEnumeratedHistoryId:string|null,
+   *   labelRemovedOnly:string[], removedIds:string[]}>}  (#3858: ids listed only via / with a SPAM/TRASH labelRemoved)
    *
    * `truncated` is the contract that matters. Before 2026-08-23 this returned a
    * bare array, so a caller could not tell 500-of-500 from 500-of-5000 — poll()
@@ -436,6 +441,11 @@ export class GmailClient {
     let truncated = false;
     let unattributableRecord = false;
     let pageToken = null;
+    // #3858 r1: ids listed ONLY because SPAM/TRASH was removed (no messageAdded in this window). poll() re-enters one
+    // only when it had screened that id as junk; anything else (mail handled normally, then trashed + restored) is not
+    // handled a second time.
+    const addedIds = new Set();
+    const removedIds = new Set();
 
     try {
       do {
@@ -443,10 +453,13 @@ export class GmailClient {
         // CURRENT labels, so triage-archived mail silently vanished from the
         // window before ever being enveloped. poll.js screens SENT/DRAFT/
         // SPAM/TRASH per message instead.
+        // labelRemoved (#3858 P2): a message LEAVING Spam or Trash ("Not junk",
+        // a restore) is a labelRemoved record, never a messageAdded one, so it
+        // was invisible here. Only SPAM/TRASH removals contribute an id.
         const res = await withRetry(() => this._gmail.users.history.list({
           userId: 'me',
           startHistoryId,
-          historyTypes: ['messageAdded'],
+          historyTypes: HISTORY_TYPES,
           maxResults: 500,
           pageToken: pageToken || undefined,
         }), `${this.account}:history.list`);
@@ -468,11 +481,17 @@ export class GmailClient {
             break;
           }
           lastEnumeratedHistoryId = String(record.id);
-          for (const item of record.messagesAdded || []) {
-            if (item.message?.id) {
-              ids.push(item.message.id);
-              historyIdById[item.message.id] = String(record.id);
-            }
+          // One id can appear in several records of a window (added to Spam,
+          // then "Not junk"): listed once, attributed to its LATEST record so
+          // the watermark cannot step past a record that still holds it.
+          const take = (id) => {
+            if (!id) return;
+            if (!(id in historyIdById)) ids.push(id);
+            historyIdById[id] = String(record.id);
+          };
+          for (const item of record.messagesAdded || []) { take(item.message?.id); if (item.message?.id) addedIds.add(item.message.id); }
+          for (const item of record.labelsRemoved || []) {
+            if ((item.labelIds || []).some((l) => REENTRY_LABELS.has(l))) { take(item.message?.id); if (item.message?.id) removedIds.add(item.message.id); }
           }
         }
         if (unattributableRecord) {
@@ -504,7 +523,10 @@ export class GmailClient {
       throw err;
     }
 
-    return { ids, truncated, historyIdById, lastEnumeratedHistoryId };
+    const labelRemovedOnly = [...removedIds].filter((id) => !addedIds.has(id));
+    // #3858 r2: removedIds = EVERY id with a SPAM/TRASH labelRemoved in this window, even when the window also holds
+    // its messageAdded (a parked cursor re-lists the original add, so labelRemovedOnly alone would hide "Not junk").
+    return { ids, truncated, historyIdById, lastEnumeratedHistoryId, labelRemovedOnly, removedIds: [...removedIds] };
   }
 
   /** Fetch a single full message by ID */

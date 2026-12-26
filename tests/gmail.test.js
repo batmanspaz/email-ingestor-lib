@@ -423,7 +423,8 @@ describe('GmailClient.getHistory', () => {
   });
 
   it('returns EXACTLY the keys poll.js destructures — guards mock/real drift', async () => {
-    // poll.js does: const { ids, truncated, historyIdById } = history
+    // poll.js does: const { ids, truncated, historyIdById } = history, plus history.labelRemovedOnly (#3858 r1:
+    // ids listed only through a SPAM/TRASH labelRemoved; added deliberately, the guard is updated with it)
     // (lastEnumeratedHistoryId is returned for diagnostics and is not read by
     // poll — see tests/poll-gmail-composition.test.js for the composed path).
     // When getHistory's shape changed
@@ -434,7 +435,7 @@ describe('GmailClient.getHistory', () => {
     mockHistoryList.mockResolvedValueOnce(page([rec(1001, 'm1')]));
     const r = await new GmailClient(BASE_CONFIG).getHistory('1000');
     expect(Object.keys(r).sort()).toEqual(
-      ['historyIdById', 'ids', 'lastEnumeratedHistoryId', 'truncated'].sort(),
+      ['historyIdById', 'ids', 'labelRemovedOnly', 'lastEnumeratedHistoryId', 'removedIds', 'truncated'].sort(),
     );
   });
 

@@ -376,7 +376,7 @@ export async function reportProducerHealth(telemetry, stats, opts = {}) {
  */
 export function trackProducerRun(
   telemetry,
-  { entityId, fetched, produced, skipped, errors, messageErrors = 0, accountErrors = 0, quarantined = 0, sentIngested, sentSkippedAuto, sentSkippedSelf, sentShadowWouldIngest, sentShadowWouldSkip },
+  { entityId, fetched, produced, skipped, errors, messageErrors = 0, accountErrors = 0, quarantined = 0, sentIngested, sentSkippedAuto, sentSkippedSelf, sentShadowWouldIngest, sentShadowWouldSkip, junkReentryHandled, labelRemovedSkippedNotScreened },
 ) {
   // #2421 sent counters: emitted only when the caller actually reports them. A consumer still on a
   // hand-enumerated producerRunStats copy omits them, and a defaulted 0 there would claim "no sent
@@ -387,6 +387,9 @@ export function trackProducerRun(
   if (validCount(sentSkippedSelf)) sent.sent_skipped_self = sentSkippedSelf;
   if (validCount(sentShadowWouldIngest)) sent.sent_shadow_would_ingest = sentShadowWouldIngest;
   if (validCount(sentShadowWouldSkip)) sent.sent_shadow_would_skip = sentShadowWouldSkip;
+  // #3858 r2: same absent-is-honest rule.
+  if (validCount(junkReentryHandled)) sent.junk_reentry_handled = junkReentryHandled;
+  if (validCount(labelRemovedSkippedNotScreened)) sent.label_removed_skipped_not_screened = labelRemovedSkippedNotScreened;
   telemetry.track({
     event: 'producer.run',
     props: {
@@ -467,5 +470,7 @@ export function producerRunStats(entityId, stats) {
     sentSkippedSelf: stats.sentSkippedSelf,
     sentShadowWouldIngest: stats.sentShadowWouldIngest,
     sentShadowWouldSkip: stats.sentShadowWouldSkip,
+    junkReentryHandled: stats.junkReentryHandled,
+    labelRemovedSkippedNotScreened: stats.labelRemovedSkippedNotScreened,
   };
 }
