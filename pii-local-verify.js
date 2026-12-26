@@ -32,6 +32,7 @@ const XSCRIPT = {
   'Ζ': 'Z', 'Ο': 'O', 'ο': 'o', 'Ι': 'I', 'Β': 'B', 'Τ': 'T', 'Α': 'A', 'Ꭾ': 'P', 'Օ': 'O', 'օ': 'o',
 };
 const FILLERS = /[\u2800\u3164\u115F\u1160\uFFA0]/g;
+const LONE_CR = /\r(?!\n)/;
 const HAS_FILLER = new RegExp(FILLERS.source); // for .test: a /g regex keeps state between calls
 const XSCRIPT_RE = new RegExp(`[${Object.keys(XSCRIPT).join('')}]`, 'g');
 /**
@@ -226,6 +227,8 @@ function labelWindow(t, from, kind, labelStart = from) {
 export function findPrivateValues(text, again = true) {
   // A blank filler may stand for a space ('987\u280065\u28004321') or for nothing ('98\u31647-65-4321'): scan both.
   const extra = again && HAS_FILLER.test(String(text ?? '')) ? findPrivateValues(String(text).replace(FILLERS, ''), false) : [];
+  // #4225: normalise deletes a CR. A lone one is a line break too: '4111111111111111\r01/02/1980' read as one long number.
+  if (again && LONE_CR.test(String(text ?? ''))) extra.push(...findPrivateValues(String(text).replace(/\r(?!\n)/g, '\n')));
   const folded = foldConfusions(text);
   const raw = normalise(text);
   const found = [];
@@ -348,6 +351,7 @@ const PERSON_NAME = /^[A-Z][a-z'-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'-]+){0,2}$/;
  * name ('TARGET', 'EXAMPLE CO') counts as the business header.
  */
 export function hasPersonStreetLine(text) {
+  if (LONE_CR.test(String(text ?? '')) && hasPersonStreetLine(String(text).replace(/\r(?!\n)/g, '\n'))) return true; // #4225
   const t = normalise(text).replace(ANY_MASK, ' ');
   const lines = t.split(/\n|\f/).map((l) => l.trim()).filter(Boolean);
   for (let li = 0; li < lines.length; li++) {
