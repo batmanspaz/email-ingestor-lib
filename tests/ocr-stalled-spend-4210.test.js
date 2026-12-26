@@ -96,6 +96,35 @@ describe.each([
     expect(costTracker.record).not.toHaveBeenCalled();
   });
 
+  // The response ends normally but without message_stop: the SDK clears currentMessage before finalMessage() rejects.
+  it.each([
+    ['after text', (res) => text(res, 'x'.repeat(1000)), 334],
+    ['after message_delta', (res) => { text(res, 'x'.repeat(30)); finish(res, 900); }, 900],
+  ])('a clean end without message_stop, %s: recorded once', async (_when, body, output_tokens) => {
+    script = (res) => { start(res); body(res); res.end(); };
+    const costTracker = tracker();
+    const r = await call({ costTracker });
+    expect(r).toMatchObject({ ok: false, failureReason: 'api_error' });
+    expect(costTracker.record.mock.calls).toEqual([[{ ...START_USAGE, output_tokens }, ocr.OCR_MODEL]]);
+    expect(requests).toBe(1);
+  });
+
+  it('a clean end before message_start: nothing is recorded', async () => {
+    script = (res) => { res.write(': hello\n\n'); res.end(); };
+    const costTracker = tracker();
+    const r = await call({ costTracker });
+    expect(r).toMatchObject({ ok: false, failureReason: 'api_error' });
+    expect(costTracker.record).not.toHaveBeenCalled();
+  });
+
+  it('an error after a successful record(): still exactly one record', async () => {
+    script = (res) => { start(res); text(res, REPLY); finish(res, 42); send(res, 'message_stop', {}); res.end(); };
+    const costTracker = tracker();
+    const r = await call({ costTracker, log: { ...logger(), info: () => { throw new Error('log broke'); } } });
+    expect(r).toMatchObject({ ok: false, failureReason: 'api_error', detail: 'log broke' });
+    expect(costTracker.record.mock.calls).toEqual([[{ ...START_USAGE, output_tokens: 42 }, ocr.OCR_MODEL]]);
+  });
+
   it('a finished call is recorded exactly once, with the reported usage', async () => {
     script = (res) => { start(res); text(res, REPLY); finish(res, 42); send(res, 'message_stop', {}); res.end(); };
     const costTracker = tracker();
