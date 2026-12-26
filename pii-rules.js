@@ -151,6 +151,35 @@ const STREET_END = String.raw`(?=\.?[ \t]*(?:[,\n#;]|$)|[ \t]+[A-Z][A-Za-z.'-]*(
 /** A street whose suffix is ONLY an OCR-confused one: for the label-anchored person street pass (3f) only. */
 const CONFUSED_STREET_RE_SOURCE = String.raw`(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z0-9.'|-]+[ \t]+){0,6}(?:${CONFUSED_SUFFIX})${STREET_END}(?![A-Za-z0-9])\.?${DIRECTIONAL}${UNIT}`;
 
+// #4225 r1: an order line under an address label reads as a street ('Qty 1 Lightning to USB Cable 2 Way', '2 EGGS LARGE 12 CT',
+// '4 Piece Round Cake Pan Set Place'). Only the re-read of maskText asks; '1200 NW 5 Ct' is a street.
+const ITEM_COUNT = /^\d+[ \t]*(?:x|pcs?|pieces?|packs?|pk|ct|ea|each|pairs?|oz|lbs?|dozen)(?![A-Za-z])/i;
+const ITEM_SIZE = /(?<![ \t](?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\.?)[ \t]\d+[ \t]+(?:Ct|Way|Row|Run|Loop)\.?$/i;
+const QTY_BEFORE = /(?<![A-Za-z])(?:qty|quantity)[ \t.:#]*$/i;
+const isItemLine = (before, street) => QTY_BEFORE.test(before) || ITEM_COUNT.test(street) || ITEM_SIZE.test(street);
+const ADDRESS_MASK = '[REDACTED-ADDRESS]';
+/**
+ * May the re-read claim the street at slice[i..]? Under a masked street only the next line, from its start. The answers that
+ * hold for a whole line are worked out once per line (matches come in order): per match it was quadratic on one long line (r2).
+ */
+function rereadStreets(slice) {
+  const hasMask = slice.includes(ADDRESS_MASK);
+  let ls = 0; // the current line, slice[ls..le)
+  let le = -1;
+  let from = 0; // a street may start up to here: nothing but blanks and marks before it, and the line above is masked
+  return (i, street) => {
+    if (i > le) {
+      ls = slice.lastIndexOf('\n', i - 1) + 1;
+      const nl = slice.indexOf('\n', i);
+      le = nl < 0 ? slice.length : nl;
+      const under = hasMask && ls > 0 && slice.slice(slice.lastIndexOf('\n', ls - 2) + 1, ls).includes(ADDRESS_MASK);
+      from = under ? ls + slice.slice(ls, le).search(/[A-Za-z0-9]/) : -1;
+    }
+    if (isItemLine(slice.slice(Math.max(ls, i - 24), i), street)) return false;
+    return !hasMask || i <= from; // no mask: the label's first street, hidden until now by the value beside it
+  };
+}
+
 const SEP = String.raw`[ \t]*(?:[:#.]|No\.?|number|num\.?)?[ \t]*(?:[:#.][ \t]*)?`;
 
 /**
@@ -362,6 +391,8 @@ const NAME_DOB_GAP = 80;
 const NAME_DOB_NUMBER = /^[A-Za-z.,'*:=\t |\/-]*?(?<![\dx])(?:[\dx]{3}[ \t]{0,3}[ \t-][ \t]{0,3}[\dx]{2}[ \t]{0,3}[ \t-][ \t]{0,3}|\d{5}|(?:[\dx]{4}[ -]?){3})\d{4}(?!\d)/i;
 const YEAR_FIRST = /^(?:19|20)\d\d[\/.-](?:0?[1-9]|1[0-2])[\/.-](?:0?[1-9]|[12]\d|3[01])$/;
 
+const SSN_CELL_TAIL = /[ \t]?-[ \t]?(\d{1,19}(?:[ -]\d{1,19}){0,5})(?![\d\/]|\.\d)/y; // a sentence period may follow, an amount or a date not
+
 /** Is this value nothing but masks, or does it hold a mask and at most 4 clear digits? Anything else is still private (#3998 r2). */
 function isMasked(v, next) {
   if (!/x{3}/i.test(v)) return false;
@@ -449,7 +480,7 @@ export function detectPii(text, opts = {}) {
 }
 
 /** The rules' findings, and the fail-open pass's candidates (3h) not yet checked against them. */
-function scan(src, opts = {}) {
+function scan(src, opts = {}, { reread = false } = {}) {
   const window = Number.isFinite(opts.labelWindow) ? opts.labelWindow : DEFAULT_LABEL_WINDOW;
   const { s, from, to } = foldText(src);
   const claimed = createClaims();
@@ -516,7 +547,8 @@ function scan(src, opts = {}) {
   // 3a'. Table headers: a line with labels and no digits ('Routing Number   Account Number', 'SSN   DOB') pairs each
   // label with the value in the SAME COLUMN on the next line. Runs first, so a label never reaches across the
   // header into its neighbour's column.
-  {
+  const ssnCells = []; // #4225: ends of the SSNs claimed at the start of a table cell
+  if (!reread) {
     let lineStart = 0;
     while (lineStart < s.length) {
       const nl = s.indexOf('\n', lineStart);
@@ -561,7 +593,7 @@ function scan(src, opts = {}) {
             labels.forEach((l, k) => {
               const tok = cells.length === labels.length ? cells[k]
                 : toks.find((t) => t.col <= l.col + l.len && t.col + t.len > l.col);
-              if (tok) tryValue(l.spec, tok.a, 0);
+              if (tok && tryValue(l.spec, tok.a, 0) && l.spec.name === 'ssn') ssnCells.push(out.at(-1).b);
             });
           }
           if (re >= s.length) break;
@@ -666,11 +698,16 @@ function scan(src, opts = {}) {
     // A vendor's clear street never shields a person's misread one, and a false 'Tower 1N' never shields a real
     // 'Testing In' under it. Over-masking a vendor street or a 'Tower 1N' costs keep %, never privacy.
     const clear = new RegExp(STREET_RE_SOURCE, 'g');
+    let allowed = reread ? rereadStreets(slice) : null;
     for (let m = clear.exec(slice); m; m = clear.exec(slice)) {
+      if (allowed && !allowed(m.index, m[0])) continue;
       if (claim('address', p + m.index, p + m.index + m[0].length)) break; // retry past an overlapping claim
     }
     const confused = new RegExp(CONFUSED_STREET_RE_SOURCE, 'g');
-    for (let m = confused.exec(slice); m; m = confused.exec(slice)) claim('address', p + m.index, p + m.index + m[0].length);
+    allowed = reread ? rereadStreets(slice) : null; // from the first line again
+    for (let m = confused.exec(slice); m; m = confused.exec(slice)) {
+      if (!allowed || allowed(m.index, m[0])) claim('address', p + m.index, p + m.index + m[0].length);
+    }
   }
 
   // 3g. #3558: a routing / account number glued by a dash to an SSN ('Routing 021000021-987-65-4321'). The labelled
@@ -749,6 +786,12 @@ function scan(src, opts = {}) {
       // not for DIGIT_TOKEN: it joins groups over spaces, so the rest may be another number (an EIN beside a card)
       if (b > a) extra.push({ ...asOriginal({ kind: r.kind, a, b }), rest: spec.value !== DIGIT_TOKEN });
     }
+  }
+  // #4225: digits dash-glued to the SSN of a table cell are the rest of that cell ('987654321-1234 5678 9012', '987-65-4329-55').
+  for (const at of ssnCells) {
+    SSN_CELL_TAIL.lastIndex = at;
+    const m = SSN_CELL_TAIL.exec(s);
+    if (m) extra.push({ ...asOriginal({ kind: 'bank_account', a: at + m[0].length - m[1].length, b: at + m[0].length }), rest: true });
   }
   for (const lm of s.matchAll(NAME_DOB_LABEL)) {
     const p = lm.index + lm[0].length;
@@ -837,16 +880,32 @@ export function maskText(text, opts) {
   // text it does not touch keeps exactly the output main gives.
   let cands = scanned.extra;
   let added = false;
+  let last = null; // the latest re-read and the text it read: the #4225 loop below starts from it instead of reading twice
   for (let round = 0; round < 5; round++) {
     const next = addExtra(src, findings, cands);
     if (next !== findings) { added = true; ({ findings, out } = sweepOutput(src, next, asFinding, kindOf)); } else if (round) break;
-    const again = scan(out, opts);
+    if (!findings.length) break; // nothing masked: the output is the source, and a second read would find the same nothing
+    const again = scan(out, opts, { reread: !added });
+    last = added ? null : { out, again };
     cands = toSource(out, findings, added ? [...again.findings, ...again.extra] : again.extra);
+  }
+  // #4225: a value beside another one ('PIN 12345-4111 1111 1111 1111', 'SSN 000123456789 987-65-4321', a second street
+  // line under one label) is readable only once its neighbour is a mask, so every text is read again by all the rules
+  // except the table pairing (3a'): the row under a table reads as another row once the row above is masked, and an order
+  // or phone line there must stay. Add-only, like the loop above.
+  for (let round = 0; findings.length && round < 8; round++) {
+    const again = last?.out === out ? last.again : scan(out, opts, { reread: true });
+    const next = addExtra(src, findings, toSource(out, findings, [...again.findings, ...again.extra]));
+    if (next === findings) break;
+    ({ findings, out } = sweepOutput(src, next, asFinding, kindOf));
   }
   const counts = emptyCounts();
   for (const f of findings) counts[COUNT_KEY_OF[f.kind]] += 1;
   return { text: out, findings, counts };
 }
+
+// The house number a street starts at: the name after it may itself be a number ('12 5th Ave', '12 34th St').
+const STREET_AT_END = /(?<![0-9A-Za-z-])\d{1,6}(?:-\d{1,5})?[A-Za-z]?[ \t]+(?:[A-Za-z]|\d{1,3}(?:st|nd|rd|th)(?![A-Za-z])).*$/is;
 
 /** Candidates found in the masked output, on source offsets: only what lies outside every mask, so digits still clear. */
 function toSource(out, findings, cands) {
@@ -855,6 +914,12 @@ function toSource(out, findings, cands) {
   const push = (c, start, end) => {
     const [a, b] = [map.at(start), map.at(end - 1)];
     if (!a.inside && !b.inside && a.i === b.i) back.push({ ...c, start: map.toSrc(start), end: map.toSrc(end - 1) + 1 });
+    // #4225: a street that reads from a number before a mask ('94105 XXXX-XXXX-XXXX-4444  12 Main St') is the part after it
+    else if (c.kind === 'address' && !b.inside && b.i >= 0) {
+      const tail = out.slice(map.outEnd[b.i], end);
+      const street = STREET_AT_END.exec(tail);
+      if (street && !isItemLine(tail.slice(0, street.index), street[0])) push(c, map.outEnd[b.i] + street.index, end);
+    }
   };
   for (const c of cands) {
     if (!c.rest) { push(c, c.start, c.end); continue; }

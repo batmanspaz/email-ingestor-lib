@@ -29,3 +29,15 @@ export function growth4x(fn, make, n) {
 }
 /** Linear work gives ~4 (GC and cache effects push it to 5-6); quadratic gives ~16. 8 is the geometric midpoint. */
 export const LINEAR_4X_MAX = 8;
+
+const cpuMs = (fn) => { const c0 = process.cpuUsage(); fn(); const c = process.cpuUsage(c0); return (c.user + c.system) / 1000; };
+/** growth4x in CPU time, small and big interleaved, fastest of 5: other processes on a busy machine do not count (#4225). */
+export function cpuGrowth4x(run, build, n) {
+  const small = build(n);
+  const big = build(4 * n);
+  run(small); // warm up
+  let s = Infinity;
+  let b = Infinity;
+  for (let i = 0; i < 5; i++) { s = Math.min(s, cpuMs(() => run(small))); b = Math.min(b, cpuMs(() => run(big))); }
+  return b / Math.max(s, 1);
+}

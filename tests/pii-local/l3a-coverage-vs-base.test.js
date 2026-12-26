@@ -101,12 +101,11 @@ describe('#3544 coverage: head masks every character base masked', () => {
     expect(fails).toEqual(SWEEP_COVERS_THE_REST);
   }, 120_000);
 
-  // #4194 KNOWN GAPS, found with other seeds of the fuzz above (14 of 360,000 inputs). it.fails: the test goes red when one is
-  // fixed, then move it to REPROS.
-  it.fails.each([
-    'SSN   Account\n987654321-1234 5678 9012: x\n', // the account digits after the SSN stay in clear
-    'SSN   Account\n987-65-4329-55   000123456789\n', // the 1-2 digit tail of the SSN stays in clear
-  ])('KNOWN GAP, base masked it: %j', (t) => { expect(lostDigits(t)).toEqual([]); });
+  // #4225: found with other seeds of the fuzz above (#4194: 14 of 360,000 inputs).
+  it.each([
+    'SSN   Account\n987654321-1234 5678 9012: x\n', // the account digits after the SSN
+    'SSN   Account\n987-65-4329-55   000123456789\n', // the 1-2 digit tail of the SSN
+  ])('#4225, a table cell with digits glued to its SSN: %j', (t) => { expect(lostDigits(t)).toEqual([]); });
 
   it('structured fuzz: label + prefix + 3-2-4 tail (Luhn-valid across the join or not) + suffix', () => {
     // The r2 leak class: a labelled value whose dash-glued SSN-shaped tail is also part of a Luhn-valid card run.
