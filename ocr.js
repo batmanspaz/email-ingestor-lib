@@ -485,19 +485,26 @@ function assertPiiCleared(opts) {
 }
 
 /**
- * #4210: a stream that stalls (the SDK gives up after 5 idle minutes) or drops was still billed for its input and for
- * what it wrote so far, but record() only ran after finalMessage(). The SDK keeps the partial message on
- * `currentMessage` (cleared when a stream finishes, so a finished call is never recorded twice). Output tokens arrive
- * only at the end, so they are estimated from the text received, on the high side. Never throws.
+ * #4210: a stream that stalls (the SDK gives up after 5 idle minutes), drops or ends without message_stop was still billed
+ * for its input and for what it wrote so far, but record() only ran after finalMessage(). `spend.partial` is the latest
+ * message the stream showed (trackPartial): the SDK's own currentMessage is already cleared when the response ends cleanly
+ * without message_stop. `spend.recorded` is set before the success path calls record(), so no call is recorded twice.
+ * Output tokens arrive only at the end, so they are estimated from the text received, on the high side. Never throws.
  */
-function recordUnfinishedSpend(stream, costTracker, log, label, filename) {
+function recordUnfinishedSpend(spend, costTracker, log, label, filename) {
   try {
-    const partial = stream?.currentMessage;
-    if (!partial?.usage) return; // nothing was billed, or it was recorded already
+    const { partial, recorded } = spend;
+    if (recorded || !partial?.usage) return; // recorded already, or nothing was billed
     const written = Math.ceil(replyText(partial).length / 3);
     const cost = costTracker.record({ ...partial.usage, output_tokens: Math.max(partial.usage.output_tokens || 0, written) }, OCR_MODEL);
     log.info(`${label}: $${(cost || 0).toFixed(4)} — ${filename}`);
   } catch { /* the failure itself is still reported by the caller */ }
+}
+
+/** Keep the latest message snapshot of `stream` on `spend`. (`on?.`: test doubles often have finalMessage() only.) */
+function trackPartial(stream, spend) {
+  stream.on?.('streamEvent', (_event, message) => { spend.partial = message; });
+  return stream;
 }
 
 export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
@@ -547,7 +554,7 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
     return fail('cost_cap');
   }
 
-  let stream;
+  const spend = { partial: null, recorded: false };
   try {
     const anthropic = getClient();
     // .stream(...).finalMessage() rather than .create(): above ~16k max_tokens
@@ -555,7 +562,7 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
     // operations that may take longer than 10 minutes"), and a 20-page scan
     // measured 122s at 16k. Same response shape either way — only the transport
     // changes, so every caller and the parse path below are unaffected.
-    stream = anthropic.messages.stream({
+    const stream = anthropic.messages.stream({
       model: OCR_MODEL,
       max_tokens: MAX_OUTPUT_TOKENS,
       // No cache_control here -- and DO NOT add one just because UNIVERSAL_PROMPT
@@ -597,9 +604,10 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
         ],
       }],
     });
-    const response = await stream.finalMessage();
+    const response = await trackPartial(stream, spend).finalMessage();
 
     const usage = response.usage || {};
+    spend.recorded = true;
     const cost = costTracker.record(usage, OCR_MODEL);
     log.info(`OCR cost: $${(cost || 0).toFixed(4)} — ${filename}`);
 
@@ -610,7 +618,7 @@ export async function ocrImagePdf(pdfBuffer, filename, opts = {}) {
 
     return success({ rawText, structured, parsed, usage, cost, pagesStart, pagesExtracted, pagesTotal, truncated });
   } catch (err) {
-    recordUnfinishedSpend(stream, costTracker, log, 'OCR cost', filename);
+    recordUnfinishedSpend(spend, costTracker, log, 'OCR cost', filename);
     log.error(`OCR failed for ${filename}`, { error: err.message });
     return fail('api_error', err.message);
   }
@@ -649,7 +657,7 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
 
   const mediaType = EXT_TO_MIME[ext.toLowerCase()] || 'image/jpeg';
 
-  let stream;
+  const spend = { partial: null, recorded: false };
   try {
     const anthropic = getClient();
     // .stream(...).finalMessage() rather than .create(): above ~16k max_tokens
@@ -657,7 +665,7 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
     // operations that may take longer than 10 minutes"), and a 20-page scan
     // measured 122s at 16k. Same response shape either way — only the transport
     // changes, so every caller and the parse path below are unaffected.
-    stream = anthropic.messages.stream({
+    const stream = anthropic.messages.stream({
       model: OCR_MODEL,
       max_tokens: MAX_OUTPUT_TOKENS,
       // Same UNIVERSAL_PROMPT, same reasoning as ocrImagePdf above: ~850
@@ -681,9 +689,10 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
         ],
       }],
     });
-    const response = await stream.finalMessage();
+    const response = await trackPartial(stream, spend).finalMessage();
 
     const usage = response.usage || {};
+    spend.recorded = true;
     const cost = costTracker.record(usage, OCR_MODEL);
     log.info(`Image OCR cost: $${(cost || 0).toFixed(4)} — ${filename}`);
 
@@ -697,7 +706,7 @@ export async function ocrImage(imageBuffer, filename, ext, opts = {}) {
     // "this path never reports completeness" (F7).
     return success({ rawText, structured, parsed, usage, cost, pagesStart: 1, pagesExtracted: null, pagesTotal: null, truncated });
   } catch (err) {
-    recordUnfinishedSpend(stream, costTracker, log, 'Image OCR cost', filename);
+    recordUnfinishedSpend(spend, costTracker, log, 'Image OCR cost', filename);
     log.error(`Image OCR failed for ${filename}`, { error: err.message });
     return fail('api_error', err.message);
   }
